@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">FormStudio</string>
+    <string name="app_tagline">استوديو النماذج المستقلة</string>
+    <string name="nav_home">المشاريع</string>
+    <string name="nav_import">استيراد</string>
+    <string name="nav_responses">الردود</string>
+    <string name="nav_settings">الإعدادات</string>
+    <string name="action_create_blank">نموذج جديد</string>
+    <string name="action_import_form">استيراد رابط</string>
+    <string name="action_save">حفظ</string>
+    <string name="action_preview">معاينة</string>
+    <string name="action_publish">نشر</string>
+    <string name="action_copy">نسخ</string>
+    <string name="action_share">مشاركة</string>
+    <string name="action_cancel">إلغاء</string>
+    <string name="action_delete">حذف</string>
+    <string name="action_duplicate">نسخ السؤال</string>
+    <string name="status_draft">مسودة</string>
+    <string name="status_published">منشور</string>
+    <string name="status_paused">موقف</string>
+    <string name="core_rule_notice">ينشئ FormStudio نسخة ويب مستقلة تمامًا؛ إجاباتها تُحفظ في Google Sheets منفصل وملفاتها في مجلد Drive خاص بكل نموذج.</string>
+</resources>

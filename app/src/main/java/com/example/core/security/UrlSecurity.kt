@@ -1,0 +1,100 @@
+package com.example.core.security
+
+import java.net.URI
+
+/**
+ * Enforces SSRF protection per FormStudio spec Section 6.1 & 14:
+ * - HTTPS only (rejects http, file, javascript, data, ftp, etc.)
+ * - Strict allowlist: docs.google.com/forms/... and forms.gle/...
+ * - Rejects raw IP addresses, localhost, and private hosts
+ */
+object UrlSecurity {
+    private val ALLOWED_FORM_HOSTS = setOf("docs.google.com", "forms.gle")
+    private val IP_REGEX = Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")
+
+    sealed interface UrlValidation {
+        data class Valid(val normalizedUrl: String) : UrlValidation
+        data class Invalid(val reasonAr: String) : UrlValidation
+    }
+
+    fun validateGoogleFormUrl(rawUrl: String): UrlValidation {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) {
+            return UrlValidation.Invalid("يرجى لصق رابط Google Forms أولًا.")
+        }
+
+        val uri = runCatching { URI(trimmed) }.getOrNull()
+            ?: return UrlValidation.Invalid("صيغة الرابط غير صالحة.")
+
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "https") {
+            return UrlValidation.Invalid("يُسمح فقط بروابط HTTPS الآمنة.")
+        }
+
+        val host = uri.host?.lowercase()
+            ?: return UrlValidation.Invalid("تعذر التحقق من نطاق الرابط.")
+
+        if (IP_REGEX.matches(host) || host == "localhost" || host.endsWith(".local")) {
+            return UrlValidation.Invalid("تم رفض الرابط لأسباب أمنية (عناوين محلية أو IP غير مسموحة).")
+        }
+
+        if (host !in ALLOWED_FORM_HOSTS) {
+            return UrlValidation.Invalid("الرابط لا ينتمي إلى Google Forms. يُسمح فقط بـ docs.google.com/forms أو forms.gle.")
+        }
+
+        val path = uri.path.orEmpty()
+        if (host == "docs.google.com" && !path.startsWith("/forms/")) {
+            return UrlValidation.Invalid("يجب أن يكون الرابط خاصًا بنموذج ضمن المسار /forms/.")
+        }
+
+        if (host == "forms.gle" && path.length < 2) {
+            return UrlValidation.Invalid("رابط forms.gle المختصر غير مكتمل.")
+        }
+
+        return UrlValidation.Valid(uri.toString())
+    }
+
+    fun validateAppsScriptUrl(rawUrl: String): UrlValidation {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) {
+            return UrlValidation.Invalid("يرجى إدخال رابط Apps Script Web App.")
+        }
+        val uri = runCatching { URI(trimmed) }.getOrNull()
+            ?: return UrlValidation.Invalid("صيغة رابط الخلفية غير صالحة.")
+        if (uri.scheme?.lowercase() != "https") {
+            return UrlValidation.Invalid("يجب أن يبدأ رابط الخلفية بـ https://")
+        }
+        val host = uri.host?.lowercase().orEmpty()
+        if (host != "script.google.com" && host != "script.googleusercontent.com") {
+            return UrlValidation.Invalid("يجب أن يكون الرابط من نطاق script.google.com")
+        }
+        val path = uri.path.orEmpty()
+        if (path.endsWith("/dev")) {
+            return UrlValidation.Invalid("استخدم رابط /exec المنشور للعامة وليس رابط /dev الخاص بالاختبار.")
+        }
+        if (!path.endsWith("/exec")) {
+            return UrlValidation.Invalid("يجب أن ينتهي رابط Apps Script بـ /exec")
+        }
+        return UrlValidation.Valid(trimmed)
+    }
+
+    fun escapeHtml(input: String): String {
+        return buildString(input.length) {
+            for (c in input) {
+                when (c) {
+                    '&' -> append("&amp;")
+                    '<' -> append("&lt;")
+                    '>' -> append("&gt;")
+                    '"' -> append("&quot;")
+                    '\'' -> append("&#39;")
+                    else -> append(c)
+                }
+            }
+        }
+    }
+
+    fun sanitizeHexColor(hex: String, fallback: String = "#0B4F6C"): String {
+        val cleaned = hex.trim()
+        return if (Regex("^#[0-9A-Fa-f]{6}$").matches(cleaned)) cleaned else fallback
+    }
+}

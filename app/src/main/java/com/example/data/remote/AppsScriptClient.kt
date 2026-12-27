@@ -1,0 +1,221 @@
+package com.example.data.remote
+
+import com.example.core.security.UrlSecurity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+data class PublishResponseData(
+    val formId: String,
+    val longUrl: String,
+    val responseSheetUrl: String,
+    val driveFolderUrl: String,
+    val schemaVersion: Int
+)
+
+data class RemoteUploadItem(
+    val fileId: String,
+    val submissionId: String,
+    val filename: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val driveUrl: String,
+    val uploadedAt: String
+)
+
+data class FormStatsData(
+    val formId: String,
+    val responseCount: Int,
+    val lastSubmissionAt: String?,
+    val uploads: List<RemoteUploadItem>,
+    val csvPreview: String?
+)
+
+sealed interface BackendResult<out T> {
+    data class Ok<T>(val data: T) : BackendResult<T>
+    data class Err(val messageAr: String) : BackendResult<Nothing>
+}
+
+class AppsScriptClient {
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val client = OkHttpClient.Builder()
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun ping(gasWebAppUrl: String, adminToken: String): BackendResult<String> = withContext(Dispatchers.IO) {
+        val check = UrlSecurity.validateAppsScriptUrl(gasWebAppUrl)
+        if (check is UrlSecurity.UrlValidation.Invalid) return@withContext BackendResult.Err(check.reasonAr)
+        if (adminToken.isBlank()) return@withContext BackendResult.Err("يرجى إدخال رمز الإدارة ADMIN_TOKEN.")
+
+        val payload = JSONObject()
+            .put("action", "ping")
+            .put("adminToken", adminToken)
+
+        when (val res = executePost((check as UrlSecurity.UrlValidation.Valid).normalizedUrl, payload)) {
+            is BackendResult.Err -> res
+            is BackendResult.Ok -> {
+                val msg = res.data.optString("message", "الاتصال ناجح بخلفية FormStudio!")
+                BackendResult.Ok(msg)
+            }
+        }
+    }
+
+    suspend fun publishForm(
+        gasWebAppUrl: String,
+        adminToken: String,
+        formId: String,
+        title: String,
+        schemaJson: String
+    ): BackendResult<PublishResponseData> = withContext(Dispatchers.IO) {
+        val check = UrlSecurity.validateAppsScriptUrl(gasWebAppUrl)
+        if (check is UrlSecurity.UrlValidation.Invalid) return@withContext BackendResult.Err(check.reasonAr)
+        if (adminToken.isBlank()) return@withContext BackendResult.Err("رمز الإدارة ADMIN_TOKEN غير مهيّأ في الإعدادات.")
+
+        val payload = JSONObject()
+            .put("action", "publish")
+            .put("adminToken", adminToken)
+            .put("formId", formId)
+            .put("title", title)
+            .put("schema", JSONObject(schemaJson))
+
+        when (val res = executePost((check as UrlSecurity.UrlValidation.Valid).normalizedUrl, payload)) {
+            is BackendResult.Err -> res
+            is BackendResult.Ok -> {
+                val d = res.data
+                val longUrl = d.optString("longUrl", "").ifBlank { "${gasWebAppUrl.trim()}?f=$formId" }
+                BackendResult.Ok(
+                    PublishResponseData(
+                        formId = d.optString("formId", formId),
+                        longUrl = longUrl,
+                        responseSheetUrl = d.optString("responseSheetUrl", ""),
+                        driveFolderUrl = d.optString("driveFolderUrl", ""),
+                        schemaVersion = d.optInt("schemaVersion", 1)
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun setFormStatus(
+        gasWebAppUrl: String,
+        adminToken: String,
+        formId: String,
+        status: String
+    ): BackendResult<String> = withContext(Dispatchers.IO) {
+        val check = UrlSecurity.validateAppsScriptUrl(gasWebAppUrl)
+        if (check is UrlSecurity.UrlValidation.Invalid) return@withContext BackendResult.Err(check.reasonAr)
+
+        val payload = JSONObject()
+            .put("action", "setStatus")
+            .put("adminToken", adminToken)
+            .put("formId", formId)
+            .put("status", status)
+
+        when (val res = executePost((check as UrlSecurity.UrlValidation.Valid).normalizedUrl, payload)) {
+            is BackendResult.Err -> res
+            is BackendResult.Ok -> BackendResult.Ok(res.data.optString("status", status))
+        }
+    }
+
+    suspend fun fetchFormStats(
+        gasWebAppUrl: String,
+        adminToken: String,
+        formId: String
+    ): BackendResult<FormStatsData> = withContext(Dispatchers.IO) {
+        val check = UrlSecurity.validateAppsScriptUrl(gasWebAppUrl)
+        if (check is UrlSecurity.UrlValidation.Invalid) return@withContext BackendResult.Err(check.reasonAr)
+
+        val payload = JSONObject()
+            .put("action", "stats")
+            .put("adminToken", adminToken)
+            .put("formId", formId)
+
+        when (val res = executePost((check as UrlSecurity.UrlValidation.Valid).normalizedUrl, payload)) {
+            is BackendResult.Err -> res
+            is BackendResult.Ok -> {
+                val d = res.data
+                val uploadsArr = d.optJSONArray("uploads") ?: JSONArray()
+                val uploads = buildList {
+                    for (i in 0 until uploadsArr.length()) {
+                        val u = uploadsArr.optJSONObject(i) ?: continue
+                        add(
+                            RemoteUploadItem(
+                                fileId = u.optString("file_id"),
+                                submissionId = u.optString("submission_id"),
+                                filename = u.optString("filename"),
+                                mimeType = u.optString("mime_type"),
+                                sizeBytes = u.optLong("size_bytes", 0L),
+                                driveUrl = u.optString("drive_url"),
+                                uploadedAt = u.optString("uploaded_at")
+                            )
+                        )
+                    }
+                }
+                BackendResult.Ok(
+                    FormStatsData(
+                        formId = formId,
+                        responseCount = d.optInt("responseCount", 0),
+                        lastSubmissionAt = d.optString("lastSubmissionAt").takeIf { it.isNotBlank() && it != "null" },
+                        uploads = uploads,
+                        csvPreview = d.optString("csv").takeIf { it.isNotBlank() && it != "null" }
+                    )
+                )
+            }
+        }
+    }
+
+    /**
+     * Calls is.gd public HTTPS API once on initial publish (no API key needed per PDF Section 8.2).
+     * Never breaks publish flow if is.gd is rate-limited or unreachable.
+     */
+    suspend fun shortenWithIsGd(longUrl: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = URLEncoder.encode(longUrl, "UTF-8")
+            val apiUrl = "https://is.gd/create.php?format=simple&url=$encoded"
+            val req = Request.Builder().url(apiUrl).get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val body = resp.body?.string()?.trim().orEmpty()
+                if (body.startsWith("https://is.gd/")) body else null
+            }
+        }.getOrNull()
+    }
+
+    private fun executePost(url: String, payload: JSONObject): BackendResult<JSONObject> {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .header("Accept", "application/json")
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return BackendResult.Err("أعاد خادم Apps Script الخطأ (${resp.code}). تأكد من نشر Web App مع صلاحية الوصول للعامة.")
+                }
+                if (raw.trimStart().startsWith("<")) {
+                    return BackendResult.Err("أعاد الخادم صفحة HTML بدل JSON. تأكد من اختيار 'Anyone' في إعدادات النشر ورابط /exec الصحيح.")
+                }
+                val json = JSONObject(raw)
+                if (!json.optBoolean("ok", false)) {
+                    val err = json.optString("error", "تعذر إتمام العملية على الخلفية.")
+                    return BackendResult.Err(err)
+                }
+                BackendResult.Ok(json)
+            }
+        } catch (e: Exception) {
+            BackendResult.Err("فشل الاتصال بالخلفية: ${e.localizedMessage ?: "خطأ غير متوقع"}")
+        }
+    }
+}

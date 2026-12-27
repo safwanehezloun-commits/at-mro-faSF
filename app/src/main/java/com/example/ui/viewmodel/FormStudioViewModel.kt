@@ -1,0 +1,471 @@
+package com.example.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.AppSettings
+import com.example.data.local.AuditLogEntity
+import com.example.data.local.FormProjectEntity
+import com.example.data.remote.BackendResult
+import com.example.data.remote.FormStatsData
+import com.example.data.repository.FormStudioRepository
+import com.example.domain.model.ChoiceOption
+import com.example.domain.model.FormQuestion
+import com.example.domain.model.FormSchema
+import com.example.domain.model.FormThemeConfig
+import com.example.domain.model.ImportReport
+import com.example.domain.model.ImportResult
+import com.example.domain.model.LayoutDirectionMode
+import com.example.domain.model.QuestionType
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+enum class AppRoute {
+    HOME,
+    IMPORT,
+    IMPORT_REVIEW,
+    EDITOR,
+    DESIGN_STUDIO,
+    PREVIEW,
+    PUBLISH,
+    RESPONSES,
+    SETTINGS,
+    APPS_SCRIPT_KIT
+}
+
+data class ImportUiState(
+    val urlInput: String = "",
+    val isLoading: Boolean = false,
+    val errorTitle: String? = null,
+    val errorDetail: String? = null,
+    val isAuthError: Boolean = false
+)
+
+data class BackendActionState(
+    val isBusy: Boolean = false,
+    val message: String? = null,
+    val isError: Boolean = false
+)
+
+data class MainUiState(
+    val currentRoute: AppRoute = AppRoute.HOME,
+    val backStack: List<AppRoute> = emptyList(),
+    val activeSchema: FormSchema? = null,
+    val activeProject: FormProjectEntity? = null,
+    val pendingImportReport: ImportReport? = null,
+    val importState: ImportUiState = ImportUiState(),
+    val publishState: BackendActionState = BackendActionState(),
+    val connectionTestState: BackendActionState = BackendActionState(),
+    val selectedStats: FormStatsData? = null,
+    val isLoadingStats: Boolean = false,
+    val statsError: String? = null,
+    val searchQuery: String = "",
+    val statusFilter: String = "ALL", // ALL, DRAFT, PUBLISHED, PAUSED
+    val snackbarMessage: String? = null
+)
+
+class FormStudioViewModel(private val repository: FormStudioRepository) : ViewModel() {
+
+    val projects: StateFlow<List<FormProjectEntity>> = repository.allProjects
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val auditLogs: StateFlow<List<AuditLogEntity>> = repository.auditLogs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val settings: StateFlow<AppSettings> = repository.settings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
+
+    private val _uiState = MutableStateFlow(MainUiState())
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    fun navigateTo(route: AppRoute, clearStack: Boolean = false) {
+        _uiState.update { state ->
+            val newStack = if (clearStack) emptyList() else state.backStack + state.currentRoute
+            state.copy(
+                currentRoute = route,
+                backStack = newStack,
+                publishState = BackendActionState(),
+                connectionTestState = BackendActionState()
+            )
+        }
+    }
+
+    fun navigateBack(): Boolean {
+        val current = _uiState.value
+        if (current.backStack.isEmpty()) {
+            if (current.currentRoute != AppRoute.HOME) {
+                _uiState.update { it.copy(currentRoute = AppRoute.HOME) }
+                return true
+            }
+            return false
+        }
+        val previous = current.backStack.last()
+        _uiState.update {
+            it.copy(
+                currentRoute = previous,
+                backStack = it.backStack.dropLast(1)
+            )
+        }
+        return true
+    }
+
+    fun updateSearch(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun updateStatusFilter(filter: String) {
+        _uiState.update { it.copy(statusFilter = filter) }
+    }
+
+    fun clearSnackbar() {
+        _uiState.update { it.copy(snackbarMessage = null) }
+    }
+
+    fun showMessage(msg: String) {
+        _uiState.update { it.copy(snackbarMessage = msg) }
+    }
+
+    fun createBlankForm(title: String = "نموذج جديد", direction: LayoutDirectionMode = LayoutDirectionMode.RTL) {
+        val isRtl = direction == LayoutDirectionMode.RTL
+        val schema = FormSchema(
+            formId = "fs_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+            title = title.ifBlank { if (isRtl) "نموذج جديد" else "Untitled Form" },
+            description = "",
+            locale = if (isRtl) "ar" else "en",
+            direction = direction,
+            submitButtonText = if (isRtl) "إرسال الإجابة" else "Submit",
+            successMessage = if (isRtl) "شكرًا لك! تم تسجيل إجابتك بنجاح." else "Thank you! Your response has been saved.",
+            questions = listOf(
+                FormQuestion(
+                    type = QuestionType.SHORT_ANSWER,
+                    title = if (isRtl) "الاسم الكامل" else "Full name",
+                    required = true
+                ),
+                FormQuestion(
+                    type = QuestionType.MULTIPLE_CHOICE,
+                    title = if (isRtl) "كيف عرفت عنّا؟" else "How did you hear about us?",
+                    options = if (isRtl) {
+                        listOf(ChoiceOption(label = "وسائل التواصل"), ChoiceOption(label = "صديق"), ChoiceOption(label = "بحث ويب"))
+                    } else {
+                        listOf(ChoiceOption(label = "Social media"), ChoiceOption(label = "Friend"), ChoiceOption(label = "Web search"))
+                    }
+                )
+            )
+        )
+        viewModelScope.launch {
+            val saved = repository.saveSchema(schema)
+            _uiState.update {
+                it.copy(
+                    activeSchema = schema,
+                    activeProject = saved,
+                    pendingImportReport = null,
+                    currentRoute = AppRoute.EDITOR,
+                    backStack = listOf(AppRoute.HOME)
+                )
+            }
+        }
+    }
+
+    fun openProject(entity: FormProjectEntity, targetRoute: AppRoute = AppRoute.EDITOR) {
+        val schema = repository.deserializeSchema(entity.schemaJson) ?: FormSchema(
+            formId = entity.formId,
+            title = entity.title,
+            description = entity.description,
+            sourceUrl = entity.sourceUrl
+        )
+        _uiState.update {
+            it.copy(
+                activeSchema = schema,
+                activeProject = entity,
+                pendingImportReport = schema.sourceImportReport,
+                selectedStats = null,
+                statsError = null
+            )
+        }
+        navigateTo(targetRoute)
+        if (targetRoute == AppRoute.RESPONSES) {
+            refreshActiveStats()
+        }
+    }
+
+    fun deleteProject(formId: String) {
+        viewModelScope.launch {
+            repository.deleteProject(formId)
+            _uiState.update { state ->
+                val clear = state.activeProject?.formId == formId
+                state.copy(
+                    activeSchema = if (clear) null else state.activeSchema,
+                    activeProject = if (clear) null else state.activeProject,
+                    snackbarMessage = "تم حذف المشروع من الجهاز."
+                )
+            }
+        }
+    }
+
+    fun updateImportUrl(url: String) {
+        _uiState.update {
+            it.copy(importState = it.importState.copy(urlInput = url, errorTitle = null, errorDetail = null))
+        }
+    }
+
+    fun startImport() {
+        val rawUrl = _uiState.value.importState.urlInput
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(importState = it.importState.copy(isLoading = true, errorTitle = null, errorDetail = null, isAuthError = false))
+            }
+            when (val result = repository.importGoogleForm(rawUrl)) {
+                is ImportResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            importState = it.importState.copy(isLoading = false),
+                            activeSchema = result.schema,
+                            activeProject = null,
+                            pendingImportReport = result.report,
+                            currentRoute = AppRoute.IMPORT_REVIEW,
+                            backStack = it.backStack + AppRoute.IMPORT
+                        )
+                    }
+                }
+                is ImportResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            importState = it.importState.copy(
+                                isLoading = false,
+                                errorTitle = result.reason,
+                                errorDetail = result.detail,
+                                isAuthError = result.isAuthRequired
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun acceptImportAndEdit() {
+        val schema = _uiState.value.activeSchema ?: return
+        viewModelScope.launch {
+            val saved = repository.saveSchema(schema)
+            _uiState.update {
+                it.copy(
+                    activeProject = saved,
+                    snackbarMessage = "تم حفظ النموذج المستورد في مشاريعك.",
+                    currentRoute = AppRoute.EDITOR,
+                    backStack = listOf(AppRoute.HOME)
+                )
+            }
+        }
+    }
+
+    fun updateActiveSchema(persistImmediately: Boolean = true, transform: (FormSchema) -> FormSchema) {
+        val current = _uiState.value.activeSchema ?: return
+        val updated = transform(current).copy(updatedAt = System.currentTimeMillis())
+        _uiState.update { it.copy(activeSchema = updated) }
+        if (persistImmediately) {
+            viewModelScope.launch {
+                val saved = repository.saveSchema(updated)
+                _uiState.update { it.copy(activeProject = saved) }
+            }
+        }
+    }
+
+    fun updateTheme(transform: (FormThemeConfig) -> FormThemeConfig) {
+        updateActiveSchema { schema -> schema.copy(theme = transform(schema.theme)) }
+    }
+
+    fun addQuestion(type: QuestionType) {
+        val isRtl = (_uiState.value.activeSchema?.direction ?: LayoutDirectionMode.RTL) == LayoutDirectionMode.RTL
+        val defaultTitle = when (type) {
+            QuestionType.SECTION -> if (isRtl) "قسم جديد" else "New Section"
+            QuestionType.FILE_UPLOAD -> if (isRtl) "إرفاق ملف" else "Upload file"
+            else -> if (isRtl) "سؤال جديد (${type.labelAr})" else "New ${type.labelEn}"
+        }
+        val defaultOptions = when (type) {
+            QuestionType.MULTIPLE_CHOICE, QuestionType.CHECKBOXES, QuestionType.DROPDOWN -> listOf(
+                ChoiceOption(label = if (isRtl) "خيار 1" else "Option 1"),
+                ChoiceOption(label = if (isRtl) "خيار 2" else "Option 2")
+            )
+            else -> emptyList()
+        }
+        val q = FormQuestion(type = type, title = defaultTitle, options = defaultOptions)
+        updateActiveSchema { it.copy(questions = it.questions + q) }
+    }
+
+    fun upsertQuestion(question: FormQuestion) {
+        updateActiveSchema { schema ->
+            val exists = schema.questions.any { it.id == question.id }
+            val list = if (exists) {
+                schema.questions.map { if (it.id == question.id) question else it }
+            } else {
+                schema.questions + question
+            }
+            schema.copy(questions = list)
+        }
+    }
+
+    fun duplicateQuestion(questionId: String) {
+        updateActiveSchema { schema ->
+            val idx = schema.questions.indexOfFirst { it.id == questionId }
+            if (idx == -1) return@updateActiveSchema schema
+            val orig = schema.questions[idx]
+            val copy = orig.copy(
+                id = "q_${UUID.randomUUID().toString().take(8)}",
+                title = "${orig.title} (نسخة)",
+                options = orig.options.map { it.copy(id = "opt_${UUID.randomUUID().toString().take(8)}") }
+            )
+            val mutable = schema.questions.toMutableList()
+            mutable.add(idx + 1, copy)
+            schema.copy(questions = mutable)
+        }
+    }
+
+    fun deleteQuestion(questionId: String) {
+        updateActiveSchema { schema ->
+            schema.copy(questions = schema.questions.filterNot { it.id == questionId })
+        }
+    }
+
+    fun moveQuestion(questionId: String, directionDelta: Int) {
+        updateActiveSchema { schema ->
+            val list = schema.questions.toMutableList()
+            val idx = list.indexOfFirst { it.id == questionId }
+            val target = idx + directionDelta
+            if (idx == -1 || target !in list.indices) return@updateActiveSchema schema
+            val item = list.removeAt(idx)
+            list.add(target, item)
+            schema.copy(questions = list)
+        }
+    }
+
+    fun getActiveSchemaJson(): String {
+        val schema = _uiState.value.activeSchema ?: return "{}"
+        return repository.serializeSchema(schema)
+    }
+
+    fun publishActiveForm() {
+        val schema = _uiState.value.activeSchema ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(publishState = BackendActionState(isBusy = true)) }
+            repository.saveSchema(schema)
+            when (val res = repository.publishProject(schema)) {
+                is BackendResult.Ok -> {
+                    _uiState.update {
+                        it.copy(
+                            activeProject = res.data,
+                            publishState = BackendActionState(
+                                isBusy = false,
+                                message = "تم نشر/تحديث النموذج بنجاح (v${res.data.schemaVersion})!"
+                            )
+                        )
+                    }
+                }
+                is BackendResult.Err -> {
+                    _uiState.update {
+                        it.copy(
+                            publishState = BackendActionState(
+                                isBusy = false,
+                                message = res.messageAr,
+                                isError = true
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun togglePauseActiveForm() {
+        val proj = _uiState.value.activeProject ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(publishState = BackendActionState(isBusy = true)) }
+            when (val res = repository.togglePauseStatus(proj)) {
+                is BackendResult.Ok -> {
+                    _uiState.update {
+                        it.copy(
+                            activeProject = res.data,
+                            publishState = BackendActionState(
+                                isBusy = false,
+                                message = if (res.data.status == "PAUSED") "تم إيقاف استقبال الردود." else "تم إعادة تفعيل النموذج."
+                            )
+                        )
+                    }
+                }
+                is BackendResult.Err -> {
+                    _uiState.update {
+                        it.copy(publishState = BackendActionState(isBusy = false, message = res.messageAr, isError = true))
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshActiveStats() {
+        val proj = _uiState.value.activeProject ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingStats = true, statsError = null) }
+            when (val res = repository.refreshStats(proj)) {
+                is BackendResult.Ok -> {
+                    _uiState.update { it.copy(isLoadingStats = false, selectedStats = res.data) }
+                }
+                is BackendResult.Err -> {
+                    _uiState.update { it.copy(isLoadingStats = false, statsError = res.messageAr) }
+                }
+            }
+        }
+    }
+
+    fun saveSettings(
+        gasUrl: String,
+        adminToken: String,
+        shortUrlEnabled: Boolean,
+        maxFiles: Int,
+        maxFileMb: Int,
+        allowedExts: String,
+        uiDirection: LayoutDirectionMode
+    ) {
+        viewModelScope.launch {
+            repository.saveBackendConfig(gasUrl, adminToken)
+            repository.savePreferences(shortUrlEnabled, maxFiles, maxFileMb, allowedExts, uiDirection)
+            _uiState.update { it.copy(snackbarMessage = "تم حفظ الإعدادات وتشفير الرمز بنجاح.") }
+        }
+    }
+
+    fun testConnection(gasUrl: String, adminToken: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(connectionTestState = BackendActionState(isBusy = true)) }
+            when (val res = repository.testBackendConnection(gasUrl, adminToken)) {
+                is BackendResult.Ok -> {
+                    _uiState.update {
+                        it.copy(connectionTestState = BackendActionState(isBusy = false, message = "تم الاتصال بنجاح بخلفية Apps Script!"))
+                    }
+                }
+                is BackendResult.Err -> {
+                    _uiState.update {
+                        it.copy(connectionTestState = BackendActionState(isBusy = false, message = res.messageAr, isError = true))
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearLogs() {
+        viewModelScope.launch {
+            repository.clearAuditLogs()
+            _uiState.update { it.copy(snackbarMessage = "تم مسح سجل العمليات.") }
+        }
+    }
+
+    class Factory(private val repository: FormStudioRepository) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return FormStudioViewModel(repository) as T
+        }
+    }
+}

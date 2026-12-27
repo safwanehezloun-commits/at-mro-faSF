@@ -1,0 +1,6 @@
+{
+  "name": "FormStudio",
+  "description": "Import public Google Forms, customize independent web form templates with RTL/LTR support, preview locally, and publish via Google Apps Script, Sheets, and Drive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
