@@ -7,11 +7,16 @@ import com.example.data.renderer.FormHtmlRenderer
 import com.example.domain.model.ChoiceOption
 import com.example.domain.model.ExtractionQuality
 import com.example.domain.model.FileUploadPolicy
+import com.example.domain.model.FormFlowMode
 import com.example.domain.model.FormQuestion
 import com.example.domain.model.FormSchema
 import com.example.domain.model.FormTemplateType
+import com.example.domain.model.FormThemeConfig
 import com.example.domain.model.ImportResult
 import com.example.domain.model.QuestionType
+import com.example.domain.model.ThemeCatalog
+import com.example.domain.model.ThemeMigration
+import com.example.domain.model.ThemePresetId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -86,32 +91,97 @@ class FormStudioUnitTests {
     }
 
     @Test
-    fun renderer_escapesXssSupportsAllTemplatesAndAccessibleLabels() {
+    fun themeCatalog_hasAll30UniqueThemesAndLosslessMigration() {
+        val themes = ThemeCatalog.allThemes
+        assertEquals(30, themes.size)
+        assertEquals(30, themes.map { it.id }.toSet().size)
+        assertEquals((1..30).toSet(), themes.map { it.number }.toSet())
+        assertEquals(ThemePresetId.entries.toSet(), themes.map { it.id }.toSet())
+
+        // Verify lossless migration for all 5 legacy Beta templates
+        assertEquals(ThemePresetId.MINIMALISM, ThemeMigration.presetForLegacy(FormTemplateType.MINIMAL))
+        assertEquals(ThemePresetId.GLASSMORPHISM, ThemeMigration.presetForLegacy(FormTemplateType.GLASS))
+        assertEquals(ThemePresetId.AURORA, ThemeMigration.presetForLegacy(FormTemplateType.GRADIENT))
+        assertEquals(ThemePresetId.MINIMALISM, ThemeMigration.presetForLegacy(FormTemplateType.STEP_BY_STEP))
+        assertEquals(ThemePresetId.EDITORIAL_MAGAZINE, ThemeMigration.presetForLegacy(FormTemplateType.EDITORIAL))
+
+        // STEP_BY_STEP separates flow mode from visual preset
+        val legacyStep = FormThemeConfig(template = FormTemplateType.STEP_BY_STEP).migrated()
+        assertEquals(ThemePresetId.MINIMALISM, legacyStep.presetId)
+        assertEquals(FormFlowMode.STEP_BY_STEP, legacyStep.flowMode)
+
+        // Switching preset preserves flowMode without mutating navigation behavior
+        val switched = legacyStep.withPreset(ThemePresetId.CYBERPUNK)
+        assertEquals(ThemePresetId.CYBERPUNK, switched.presetId)
+        assertEquals(FormFlowMode.STEP_BY_STEP, switched.flowMode)
+
+        // Reset colors restores active preset palette while keeping custom layout/flow
+        val customized = switched.copy(useCustomColors = true, primaryColorHex = "#123456")
+        val reset = customized.resetColorsOnly()
+        assertFalse(reset.useCustomColors)
+        assertEquals(ThemeCatalog.get(ThemePresetId.CYBERPUNK).tokens.primaryHex, reset.primaryColorHex)
+        assertEquals(FormFlowMode.STEP_BY_STEP, reset.flowMode)
+    }
+
+    @Test
+    fun renderer_unifiesEngineV2WithAll30ThemesAndAccessibleMarkup() {
+        assertEquals("2.0.0", FormHtmlRenderer.ENGINE_VERSION)
+
         val schema = FormSchema(
-            title = "<img src=x onerror=alert(1)>",
+            title = "اختبار </script><img src=x onerror=alert(1)>",
             questions = listOf(
                 FormQuestion(id = "q1", type = QuestionType.MULTIPLE_CHOICE, title = "خيارك؟", options = listOf(ChoiceOption(label = "أ")), allowOtherOption = true),
                 FormQuestion(id = "q2", type = QuestionType.FILE_UPLOAD, title = "ملف", required = true)
             )
         )
-        FormTemplateType.entries.forEach { tpl ->
-            val html = FormHtmlRenderer.renderPreviewHtml(schema.copy(theme = schema.theme.copy(template = tpl)))
-            assertFalse(html.contains("<img src=x"))
-            assertTrue(html.contains("for=\"input_q1\""))
-            assertTrue(html.contains("id=\"other_q1\""))
-            assertTrue(html.contains("name=\"q2\""))
+        val previewHtml = FormHtmlRenderer.renderPreviewHtml(
+            schema.copy(theme = schema.theme.withPreset(ThemePresetId.NEO_BRUTALISM).copy(flowMode = FormFlowMode.STEP_BY_STEP))
+        )
+        val registryJson = FormHtmlRenderer.buildThemeRegistryJson()
+        ThemePresetId.entries.forEach { presetId ->
+            assertTrue("Missing preset in registry JSON: $presetId", registryJson.contains("\"${presetId.name}\":{"))
         }
+
+        // Script breakout escaping & title HTML escaping
+        assertFalse(previewHtml.contains("</script><img src=x"))
+        assertTrue(previewHtml.contains("<\\/script>"))
+        assertTrue(previewHtml.contains("const FS_ENGINE_VERSION = '2.0.0';"))
+        assertTrue(previewHtml.contains("for=\"input_"))
+        assertTrue(previewHtml.contains("id=\"other_"))
+        assertTrue(previewHtml.contains("name=\""))
+        assertTrue(previewHtml.contains("prefers-reduced-motion"))
+        assertTrue(previewHtml.contains("renderFormStudio"))
+
+        // Published Index.html must come from the exact same renderer engine
+        val indexHtml = AppsScriptTemplates.indexHtml
+        assertTrue(indexHtml.contains("const FS_ENGINE_VERSION = '2.0.0';"))
+        assertTrue(indexHtml.contains("renderFormStudio"))
+        assertTrue(indexHtml.contains("uploadAllowedFile"))
+        assertTrue(indexHtml.contains("withFailureHandler"))
+        assertTrue(indexHtml.contains("STEP_BY_STEP"))
+        assertTrue(indexHtml.contains("safeHex"))
     }
 
     @Test
-    fun appsScriptKit_meetsStableV1Contracts() {
-        assertTrue(AppsScriptTemplates.codeGs.contains("verifyMagicMime_"))
-        assertTrue(AppsScriptTemplates.codeGs.contains("cleanupPendingUploads"))
-        assertTrue(AppsScriptTemplates.codeGs.contains("sanitizeCell_"))
-        assertTrue(AppsScriptTemplates.codeGs.contains("exportFormCsv_"))
-        assertTrue(AppsScriptTemplates.indexHtml.contains("uploadAllowedFile"))
-        assertTrue(AppsScriptTemplates.indexHtml.contains("withFailureHandler"))
-        assertTrue(AppsScriptTemplates.indexHtml.contains("STEP_BY_STEP"))
-        assertTrue(AppsScriptTemplates.indexHtml.contains("safeHex"))
+    fun appsScriptKit_meetsStableV1ContractsAndP0Fixes() {
+        val code = AppsScriptTemplates.codeGs
+        // P0 upload_status index [7] (not [8]) and EXPIRED exclusion
+        assertTrue(code.contains("existingRows[i][7]"))
+        assertFalse(code.contains("existingRows[i][8] !== 'DELETED'"))
+        assertTrue(code.contains("EXPIRED"))
+        // Upload caps, magic MIME verification, daily cleanup trigger
+        assertTrue(code.contains("MAX_TOTAL_UPLOAD_BYTES_PER_SUBMISSION"))
+        assertTrue(code.contains("verifyMagicMime_"))
+        assertTrue(code.contains("cleanupPendingUploads"))
+        assertTrue(code.contains("ensureCleanupTrigger_"))
+        // Validation & pagination & formula sanitization & UTF-8 BOM CSV
+        assertTrue(code.contains("allowOtherOption"))
+        assertTrue(code.contains("allowDecimal"))
+        assertTrue(code.contains("DATE_TIME"))
+        assertTrue(code.contains("responses: responses"))
+        assertTrue(code.contains("sanitizeCell_"))
+        assertTrue(code.contains("exportFormCsv_"))
+        assertTrue(code.contains("\\uFEFF"))
+        assertTrue(AppsScriptTemplates.manifestJson.contains("script.scriptapp"))
     }
 }

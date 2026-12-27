@@ -50,7 +50,7 @@ class FormStudioRepository(
     fun loadSchemaSafely(json: String): SchemaLoadResult {
         return try {
             val parsed = schemaAdapter.fromJson(json)
-            if (parsed != null) SchemaLoadResult.Success(parsed)
+            if (parsed != null) SchemaLoadResult.Success(parsed.copy(theme = parsed.theme.migrated()))
             else SchemaLoadResult.Corrupted(json, "تعذر قراءة بنية النموذج (JSON فارغ أو غير صالح).")
         } catch (e: Exception) {
             SchemaLoadResult.Corrupted(json, e.localizedMessage ?: "خطأ في فك ترميز بنية JSON.")
@@ -67,7 +67,7 @@ class FormStudioRepository(
             title = updatedSchema.title,
             description = updatedSchema.description,
             schemaJson = serializeSchema(updatedSchema),
-            templateName = updatedSchema.theme.template.name,
+            templateName = updatedSchema.theme.resolvedPresetId.name,
             status = existing?.status ?: updatedSchema.status.name,
             sourceUrl = updatedSchema.sourceUrl ?: existing?.sourceUrl,
             publishedLongUrl = existing?.publishedLongUrl,
@@ -88,6 +88,27 @@ class FormStudioRepository(
     suspend fun deleteProject(formId: String) {
         projectDao.deleteById(formId)
         logEvent(formId, "DELETE", "SUCCESS", "تم حذف المشروع محليًا فقط (النسخة السحابية لم تُحذف).")
+    }
+
+    suspend fun duplicateProject(entity: FormProjectEntity, includeQuestions: Boolean): SchemaLoadResult {
+        val loaded = loadSchemaSafely(entity.schemaJson)
+        if (loaded is SchemaLoadResult.Corrupted) return loaded
+        val orig = (loaded as SchemaLoadResult.Success).schema
+        val newId = "fs_${java.util.UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val cloned = orig.copy(
+            formId = newId,
+            title = "${orig.title} (نسخة)",
+            status = FormStatus.DRAFT,
+            schemaVersion = 1,
+            sourceUrl = null,
+            sourceImportReport = null,
+            questions = if (includeQuestions) orig.questions else emptyList(),
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+        saveSchema(cloned)
+        logEvent(newId, "CLONE", "SUCCESS", if (includeQuestions) "تم استنساخ المشروع بالكامل." else "تم استنساخ التصميم والإعدادات فقط.")
+        return SchemaLoadResult.Success(cloned)
     }
 
     suspend fun importGoogleForm(url: String): ImportResult {
@@ -149,7 +170,7 @@ class FormStudioRepository(
                     title = schema.title,
                     description = schema.description,
                     schemaJson = json,
-                    templateName = schema.theme.template.name,
+                    templateName = schema.theme.resolvedPresetId.name,
                     status = FormStatus.PUBLISHED.name,
                     sourceUrl = schema.sourceUrl ?: existing?.sourceUrl,
                     publishedLongUrl = publishRes.data.longUrl,
@@ -229,6 +250,9 @@ class FormStudioRepository(
 
     suspend fun testBackendConnection(gasUrl: String, adminToken: String): BackendResult<String> {
         val res = appsScriptClient.ping(gasUrl, adminToken)
+        if (res is BackendResult.Ok) {
+            settingsStore.recordSuccessfulPing()
+        }
         logEvent(
             null,
             "SETTINGS",
@@ -252,6 +276,10 @@ class FormStudioRepository(
         themeMode: ThemeModePreference
     ) {
         settingsStore.updatePreferences(shortUrlEnabled, maxFiles, maxFileMb, allowedExts, uiDirection, themeMode)
+    }
+
+    suspend fun toggleFavoriteTheme(presetId: String) {
+        settingsStore.toggleFavoriteTheme(presetId)
     }
 
     suspend fun clearAuditLogs() = auditLogDao.clearAll()

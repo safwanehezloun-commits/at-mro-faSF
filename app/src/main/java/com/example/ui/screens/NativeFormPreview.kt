@@ -36,6 +36,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -50,27 +51,36 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.example.data.renderer.FormHtmlRenderer
+import com.example.domain.model.FormFlowMode
+import com.example.domain.model.FormFontChoice
 import com.example.domain.model.FormQuestion
 import com.example.domain.model.FormSchema
-import com.example.domain.model.FormTemplateType
 import com.example.domain.model.LayoutDirectionMode
 import com.example.domain.model.QuestionType
 import com.example.domain.model.TextFormatType
+import com.example.domain.model.ThemeCatalog
+import com.example.domain.model.ThemeEffectType
+import com.example.ui.theme.CairoFontFamily
+import com.example.ui.theme.IbmPlexArabicFontFamily
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import java.util.UUID
 
 /**
- * Fully interactive, 100% native Jetpack Compose form preview renderer.
- * Mirrors all 5 FormStudio templates (Minimal, Glass, Gradient, Step-by-Step, Editorial),
- * RTL/LTR layout direction, client-side validation, and dry-run submission — with zero
- * Chromium WebView renderer process overhead or crash risk.
+ * Interactive 100% native Jetpack Compose form preview renderer supporting all 30 themes
+ * from [ThemeCatalog], separated [FormFlowMode], dark/light contrast, grid/scanline patterns,
+ * client-side validation, and dry-run receipts — zero WebView renderer crash risk.
  */
 @Composable
 fun NativeInteractiveFormPreview(
@@ -78,18 +88,30 @@ fun NativeInteractiveFormPreview(
     modifier: Modifier = Modifier
 ) {
     val theme = schema.theme
-    val primary = remember(theme.primaryColorHex) { parsePreviewColor(theme.primaryColorHex, Color(0xFF0B4F6C)) }
-    val secondary = remember(theme.secondaryColorHex) { parsePreviewColor(theme.secondaryColorHex, Color(0xFF0D9488)) }
-    val bgColor = remember(theme.backgroundColorHex) { parsePreviewColor(theme.backgroundColorHex, Color(0xFFF6F9FB)) }
-    val surfaceColor = remember(theme.surfaceColorHex) { parsePreviewColor(theme.surfaceColorHex, Color.White) }
-    val textColor = remember(theme.textColorHex) { parsePreviewColor(theme.textColorHex, Color(0xFF0F172A)) }
-    val borderColor = remember(theme.borderColorHex) { parsePreviewColor(theme.borderColorHex, Color(0xFFCBD8E0)) }
-    val errorColor = remember(theme.errorColorHex) { parsePreviewColor(theme.errorColorHex, Color(0xFFDC2626)) }
-    val successColor = remember(theme.successColorHex) { parsePreviewColor(theme.successColorHex, Color(0xFF059669)) }
-    val radius = theme.cornerRadiusDp.coerceIn(0, 28).dp
-    val spacing = theme.fieldSpacingDp.coerceIn(8, 28).dp
+    val tokens = remember(theme) { theme.effectiveTokens() }
+    val preset = remember(theme.resolvedPresetId) { ThemeCatalog.get(theme.resolvedPresetId) }
+
+    val primary = remember(tokens.primaryHex) { parsePreviewColor(tokens.primaryHex, Color(0xFF0B4F6C)) }
+    val secondary = remember(tokens.secondaryHex) { parsePreviewColor(tokens.secondaryHex, Color(0xFF0D9488)) }
+    val bgColor = remember(tokens.backgroundHex) { parsePreviewColor(tokens.backgroundHex, Color(0xFFF8FAFC)) }
+    val surfaceColor = remember(tokens.surfaceHex) { parsePreviewColor(tokens.surfaceHex, Color.White) }
+    val inputBg = remember(tokens.inputBgHex) { parsePreviewColor(tokens.inputBgHex, surfaceColor) }
+    val textColor = remember(tokens.textHex) { parsePreviewColor(tokens.textHex, Color(0xFF0F172A)) }
+    val mutedColor = remember(tokens.mutedTextHex) { parsePreviewColor(tokens.mutedTextHex, Color(0xFF475569)) }
+    val borderColor = remember(tokens.borderHex) { parsePreviewColor(tokens.borderHex, Color(0xFFCBD5E1)) }
+    val errorColor = remember(tokens.errorHex) { parsePreviewColor(tokens.errorHex, Color(0xFFDC2626)) }
+    val successColor = remember(tokens.successHex) { parsePreviewColor(tokens.successHex, Color(0xFF059669)) }
+    val onPrimary = if (tokens.isDark) Color(0xFF090D0B) else Color.White
+
+    val radius = tokens.cornerRadiusDp.coerceIn(0, 28).dp
+    val spacing = tokens.fieldSpacingDp.coerceIn(8, 28).dp
     val isRtl = schema.direction == LayoutDirectionMode.RTL
-    val isStepMode = theme.template == FormTemplateType.STEP_BY_STEP
+    val isStepMode = theme.resolvedFlowMode == FormFlowMode.STEP_BY_STEP
+    val fontFamily = when (tokens.fontChoice) {
+        FormFontChoice.CAIRO -> CairoFontFamily
+        FormFontChoice.MONO -> JetBrainsMonoFontFamily
+        else -> IbmPlexArabicFontFamily
+    }
 
     val textAnswers = remember(schema.formId) { mutableStateMapOf<String, String>() }
     val multiAnswers = remember(schema.formId) { mutableStateMapOf<String, Set<String>>() }
@@ -97,35 +119,47 @@ fun NativeInteractiveFormPreview(
     var currentStep by remember(schema.formId, isStepMode) { mutableIntStateOf(0) }
     var receiptId by remember(schema.formId) { mutableStateOf<String?>(null) }
 
-    val pageBackground: @Composable () -> Modifier = {
-        when (theme.template) {
-            FormTemplateType.GRADIENT -> Modifier.background(Brush.linearGradient(listOf(primary, secondary)))
-            FormTemplateType.GLASS -> Modifier.background(
-                Brush.linearGradient(listOf(primary.copy(alpha = 0.14f), bgColor, secondary.copy(alpha = 0.14f)))
-            )
-            FormTemplateType.STEP_BY_STEP -> Modifier.background(
-                Brush.verticalGradient(listOf(primary.copy(alpha = 0.08f), bgColor))
-            )
-            else -> Modifier.background(bgColor)
+    val pageBgModifier = Modifier
+        .background(
+            when (tokens.effect) {
+                ThemeEffectType.GRADIENT, ThemeEffectType.PARALLAX, ThemeEffectType.WEBGL ->
+                    Brush.linearGradient(listOf(bgColor, primary.copy(alpha = 0.25f), secondary.copy(alpha = 0.25f)))
+                ThemeEffectType.CSS_BLUR ->
+                    Brush.linearGradient(listOf(primary.copy(alpha = 0.16f), bgColor, secondary.copy(alpha = 0.16f)))
+                else -> Brush.linearGradient(listOf(bgColor, bgColor))
+            }
+        )
+        .drawBehind {
+            if (tokens.effect == ThemeEffectType.GRID_PATTERN) {
+                val step = 28.dp.toPx()
+                val lineCol = primary.copy(alpha = if (tokens.isDark) 0.10f else 0.08f)
+                var x = 0f
+                while (x < size.width) {
+                    drawLine(lineCol, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+                    x += step
+                }
+                var y = 0f
+                while (y < size.height) {
+                    drawLine(lineCol, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                    y += step
+                }
+            } else if (tokens.effect == ThemeEffectType.SCANLINE) {
+                val step = 6.dp.toPx()
+                val lineCol = primary.copy(alpha = 0.04f)
+                var y = 0f
+                while (y < size.height) {
+                    drawLine(lineCol, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                    y += step
+                }
+            }
         }
-    }
 
-    val cardBg = when (theme.template) {
-        FormTemplateType.GLASS -> surfaceColor.copy(alpha = 0.92f)
-        else -> surfaceColor
-    }
-    val cardBorder = when (theme.template) {
-        FormTemplateType.GRADIENT -> null
-        FormTemplateType.GLASS -> BorderStroke(1.2.dp, Color.White.copy(alpha = 0.9f))
-        FormTemplateType.EDITORIAL -> BorderStroke(1.dp, borderColor.copy(alpha = 0.6f))
-        else -> BorderStroke(1.dp, borderColor)
-    }
-    val cardElevation = when (theme.template) {
-        FormTemplateType.GRADIENT -> 8.dp
-        FormTemplateType.GLASS -> 4.dp
-        FormTemplateType.STEP_BY_STEP -> 3.dp
-        FormTemplateType.EDITORIAL -> 0.dp
-        FormTemplateType.MINIMAL -> 1.dp
+    val cardBg = if (tokens.effect == ThemeEffectType.CSS_BLUR) surfaceColor.copy(alpha = 0.90f) else surfaceColor
+    val cardBorder = BorderStroke(tokens.borderWidthDp.dp, borderColor)
+    val cardElevation = when (tokens.effect) {
+        ThemeEffectType.HARD_SHADOW, ThemeEffectType.NONE -> 0.dp
+        ThemeEffectType.SOFT_BEVEL -> 6.dp
+        else -> 3.dp
     }
 
     fun validateQuestion(q: FormQuestion): String? {
@@ -155,6 +189,7 @@ fun NativeInteractiveFormPreview(
                 if (q.required && txt.isEmpty()) return if (isRtl) "هذا الحقل مطلوب." else "This field is required."
                 if (txt.isNotEmpty()) {
                     val n = txt.toDoubleOrNull() ?: return if (isRtl) "أدخل رقمًا صحيحًا." else "Enter a valid number."
+                    if (!q.validation.allowDecimal && n % 1.0 != 0.0) return if (isRtl) "أدخل عددًا صحيحًا فقط." else "Integers only."
                     val minN = q.validation.minNumber
                     val maxN = q.validation.maxNumber
                     if (minN != null && n < minN) return if (isRtl) "الحد الأدنى هو $minN" else "Minimum is $minN"
@@ -186,11 +221,10 @@ fun NativeInteractiveFormPreview(
         LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
     ) {
         LazyColumn(
-            modifier = modifier.fillMaxSize().then(pageBackground()),
+            modifier = modifier.fillMaxSize().then(pageBgModifier),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(spacing)
         ) {
-            // Dry-run notice pill
             item {
                 Surface(
                     shape = CircleShape,
@@ -199,7 +233,11 @@ fun NativeInteractiveFormPreview(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = if (isRtl) "معاينة تفاعلية محلية — لا يتم إرسال بيانات حقيقية" else "Local interactive preview — no real data submitted",
+                        text = if (isRtl) {
+                            "معاينة سريعة (${preset.nameAr} • Engine v${FormHtmlRenderer.ENGINE_VERSION}) — لا يُرسل أي رد فعلي"
+                        } else {
+                            "Quick Preview (${preset.nameEn} • Engine v${FormHtmlRenderer.ENGINE_VERSION}) — Dry run"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = Color(0xFF92400E),
                         textAlign = TextAlign.Center,
@@ -213,7 +251,7 @@ fun NativeInteractiveFormPreview(
                     Surface(
                         shape = RoundedCornerShape(radius),
                         color = cardBg,
-                        border = BorderStroke(1.dp, successColor.copy(alpha = 0.3f)),
+                        border = BorderStroke(1.5.dp, successColor.copy(alpha = 0.45f)),
                         shadowElevation = cardElevation,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -226,7 +264,7 @@ fun NativeInteractiveFormPreview(
                                 modifier = Modifier
                                     .size(64.dp)
                                     .clip(CircleShape)
-                                    .background(successColor.copy(alpha = 0.14f)),
+                                    .background(successColor.copy(alpha = 0.16f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = successColor, modifier = Modifier.size(36.dp))
@@ -234,26 +272,27 @@ fun NativeInteractiveFormPreview(
                             Text(
                                 text = schema.successMessage.ifBlank { if (isRtl) "تم تسجيل الإجابة!" else "Response recorded!" },
                                 style = MaterialTheme.typography.headlineMedium,
+                                fontFamily = fontFamily,
                                 color = textColor,
                                 textAlign = TextAlign.Center
                             )
                             Text(
                                 text = (if (isRtl) "رقم الإيصال التجريبي: " else "Preview Receipt: ") + receiptId,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF64748B)
+                                color = mutedColor
                             )
                             OutlinedButton(
                                 onClick = { resetPreview() },
                                 shape = RoundedCornerShape(radius),
+                                border = BorderStroke(1.dp, borderColor),
                                 modifier = Modifier.testTag("preview_reset_button")
                             ) {
-                                Text(if (isRtl) "إرسال رد تجريبي آخر" else "Submit another preview")
+                                Text(if (isRtl) "إرسال رد تجريبي آخر" else "Submit another preview", color = textColor)
                             }
                         }
                     }
                 }
             } else {
-                // Hero header card
                 item {
                     Surface(
                         shape = RoundedCornerShape(radius),
@@ -270,18 +309,16 @@ fun NativeInteractiveFormPreview(
                             ) {
                                 Text(
                                     text = schema.title,
-                                    style = if (theme.template == FormTemplateType.EDITORIAL) {
-                                        MaterialTheme.typography.displaySmall
-                                    } else {
-                                        MaterialTheme.typography.headlineLarge
-                                    },
+                                    style = MaterialTheme.typography.headlineLarge,
+                                    fontFamily = fontFamily,
                                     color = textColor
                                 )
                                 if (schema.description.isNotBlank()) {
                                     Text(
                                         text = schema.description,
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = Color(0xFF475569)
+                                        fontFamily = fontFamily,
+                                        color = mutedColor
                                     )
                                 }
                                 if (isStepMode && schema.questions.isNotEmpty()) {
@@ -290,7 +327,7 @@ fun NativeInteractiveFormPreview(
                                     LinearProgressIndicator(
                                         progress = { progress },
                                         color = primary,
-                                        trackColor = borderColor.copy(alpha = 0.5f),
+                                        trackColor = borderColor.copy(alpha = 0.45f),
                                         modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape)
                                     )
                                     Text(
@@ -304,7 +341,6 @@ fun NativeInteractiveFormPreview(
                     }
                 }
 
-                // Visible questions (single step or full list)
                 val visibleItems = if (isStepMode && schema.questions.isNotEmpty()) {
                     listOf(schema.questions[currentStep.coerceIn(0, schema.questions.lastIndex)])
                 } else {
@@ -317,9 +353,13 @@ fun NativeInteractiveFormPreview(
                         displayIndex = if (isStepMode) currentStep + 1 else idx + 1,
                         showIndex = isStepMode,
                         isRtl = isRtl,
+                        fontFamily = fontFamily,
                         primary = primary,
+                        onPrimary = onPrimary,
                         textColor = textColor,
+                        mutedColor = mutedColor,
                         cardBg = cardBg,
+                        inputBg = inputBg,
                         borderColor = borderColor,
                         errorColor = errorColor,
                         cardBorder = cardBorder,
@@ -341,7 +381,6 @@ fun NativeInteractiveFormPreview(
                     )
                 }
 
-                // Navigation / Submit bar
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -351,9 +390,10 @@ fun NativeInteractiveFormPreview(
                             OutlinedButton(
                                 onClick = { currentStep-- },
                                 shape = RoundedCornerShape(radius),
+                                border = BorderStroke(1.dp, borderColor),
                                 modifier = Modifier.height(50.dp)
                             ) {
-                                Text(if (isRtl) "السابق" else "Back")
+                                Text(if (isRtl) "السابق" else "Back", color = textColor)
                             }
                         }
 
@@ -362,18 +402,16 @@ fun NativeInteractiveFormPreview(
                                 onClick = {
                                     val q = schema.questions[currentStep]
                                     val err = validateQuestion(q)
-                                    if (err != null) {
-                                        errors[q.id] = err
-                                    } else {
+                                    if (err != null) errors[q.id] = err else {
                                         errors.remove(q.id)
                                         currentStep++
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = primary),
+                                colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = onPrimary),
                                 shape = RoundedCornerShape(radius),
                                 modifier = Modifier.weight(1f).height(50.dp).testTag("preview_next_button")
                             ) {
-                                Text(if (isRtl) "التالي" else "Next", color = Color.White)
+                                Text(if (isRtl) "التالي" else "Next", fontFamily = fontFamily)
                             }
                         } else {
                             Button(
@@ -393,11 +431,11 @@ fun NativeInteractiveFormPreview(
                                         receiptId = "PREVIEW-${UUID.randomUUID().toString().take(6).uppercase()}"
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = primary),
+                                colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = onPrimary),
                                 shape = RoundedCornerShape(radius),
                                 modifier = Modifier.weight(1f).height(50.dp).testTag("preview_submit_button")
                             ) {
-                                Text(schema.submitButtonText.ifBlank { if (isRtl) "إرسال الإجابة" else "Submit" }, color = Color.White)
+                                Text(schema.submitButtonText.ifBlank { if (isRtl) "إرسال الإجابة" else "Submit" }, fontFamily = fontFamily)
                             }
                         }
                     }
@@ -414,14 +452,18 @@ private fun PreviewQuestionCard(
     displayIndex: Int,
     showIndex: Boolean,
     isRtl: Boolean,
+    fontFamily: androidx.compose.ui.text.font.FontFamily,
     primary: Color,
+    onPrimary: Color,
     textColor: Color,
+    mutedColor: Color,
     cardBg: Color,
+    inputBg: Color,
     borderColor: Color,
     errorColor: Color,
-    cardBorder: BorderStroke?,
-    cardElevation: androidx.compose.ui.unit.Dp,
-    radius: androidx.compose.ui.unit.Dp,
+    cardBorder: BorderStroke,
+    cardElevation: Dp,
+    radius: Dp,
     value: String,
     selectedSet: Set<String>,
     errorMessage: String?,
@@ -431,15 +473,16 @@ private fun PreviewQuestionCard(
     if (question.type == QuestionType.SECTION) {
         Surface(
             shape = RoundedCornerShape(radius),
-            color = primary.copy(alpha = 0.10f),
+            color = primary.copy(alpha = 0.12f),
+            border = BorderStroke(1.dp, primary.copy(alpha = 0.35f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(modifier = Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(modifier = Modifier.width(4.dp).height(34.dp).background(primary, CircleShape))
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(question.title, style = MaterialTheme.typography.titleMedium, color = textColor)
+                    Text(question.title, style = MaterialTheme.typography.titleMedium, fontFamily = fontFamily, color = textColor)
                     if (question.description.isNotBlank()) {
-                        Text(question.description, style = MaterialTheme.typography.bodySmall, color = Color(0xFF475569))
+                        Text(question.description, style = MaterialTheme.typography.bodySmall, color = mutedColor)
                     }
                 }
             }
@@ -447,10 +490,21 @@ private fun PreviewQuestionCard(
         return
     }
 
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = textColor,
+        unfocusedTextColor = textColor,
+        focusedContainerColor = inputBg,
+        unfocusedContainerColor = inputBg,
+        focusedBorderColor = primary,
+        unfocusedBorderColor = borderColor,
+        focusedPlaceholderColor = mutedColor.copy(alpha = 0.7f),
+        unfocusedPlaceholderColor = mutedColor.copy(alpha = 0.7f)
+    )
+
     Surface(
         shape = RoundedCornerShape(radius),
         color = cardBg,
-        border = if (errorMessage != null) BorderStroke(1.5.dp, errorColor) else cardBorder,
+        border = if (errorMessage != null) BorderStroke(1.8.dp, errorColor) else cardBorder,
         shadowElevation = cardElevation,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -458,10 +512,11 @@ private fun PreviewQuestionCard(
             Text(
                 text = (if (showIndex) "$displayIndex. " else "") + question.title + if (question.required) " *" else "",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                fontFamily = fontFamily,
                 color = textColor
             )
             if (question.description.isNotBlank()) {
-                Text(question.description, style = MaterialTheme.typography.bodySmall, color = Color(0xFF64748B))
+                Text(question.description, style = MaterialTheme.typography.bodySmall, color = mutedColor)
             }
             if (!question.importWarning.isNullOrBlank()) {
                 Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFFFEF3C7)) {
@@ -481,6 +536,7 @@ private fun PreviewQuestionCard(
                     OutlinedTextField(
                         value = value,
                         onValueChange = onValueChange,
+                        colors = fieldColors,
                         placeholder = {
                             Text(
                                 question.placeholder.ifBlank {
@@ -493,7 +549,7 @@ private fun PreviewQuestionCard(
                             )
                         },
                         singleLine = true,
-                        shape = RoundedCornerShape((radius - 4.dp).coerceAtLeast(4.dp)),
+                        shape = RoundedCornerShape((radius - 4.dp).coerceAtLeast(2.dp)),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -501,9 +557,10 @@ private fun PreviewQuestionCard(
                     OutlinedTextField(
                         value = value,
                         onValueChange = onValueChange,
+                        colors = fieldColors,
                         placeholder = { Text(question.placeholder.ifBlank { if (isRtl) "اكتب إجابتك التفصيلية..." else "Long answer..." }) },
                         minLines = 3,
-                        shape = RoundedCornerShape((radius - 4.dp).coerceAtLeast(4.dp)),
+                        shape = RoundedCornerShape((radius - 4.dp).coerceAtLeast(2.dp)),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -515,8 +572,9 @@ private fun PreviewQuestionCard(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .border(1.dp, if (value == opt) primary else borderColor, RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape((radius - 4.dp).coerceAtLeast(2.dp)))
+                                .background(inputBg)
+                                .border(1.dp, if (value == opt) primary else borderColor, RoundedCornerShape((radius - 4.dp).coerceAtLeast(2.dp)))
                                 .clickable { onValueChange(opt) }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
@@ -534,8 +592,9 @@ private fun PreviewQuestionCard(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .border(1.dp, if (checked) primary else borderColor, RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape((radius - 4.dp).coerceAtLeast(2.dp)))
+                                .background(inputBg)
+                                .border(1.dp, if (checked) primary else borderColor, RoundedCornerShape((radius - 4.dp).coerceAtLeast(2.dp)))
                                 .clickable { onToggleMulti(opt) }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
@@ -549,7 +608,8 @@ private fun PreviewQuestionCard(
                     Box {
                         OutlinedButton(
                             onClick = { expanded = true },
-                            shape = RoundedCornerShape((radius - 4.dp).coerceAtLeast(4.dp)),
+                            shape = RoundedCornerShape((radius - 4.dp).coerceAtLeast(2.dp)),
+                            border = BorderStroke(1.dp, borderColor),
                             modifier = Modifier.fillMaxWidth().height(50.dp)
                         ) {
                             Text(
@@ -557,7 +617,7 @@ private fun PreviewQuestionCard(
                                 color = textColor,
                                 modifier = Modifier.weight(1f)
                             )
-                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null)
+                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = textColor)
                         }
                         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                             question.options.forEach { opt ->
@@ -573,40 +633,33 @@ private fun PreviewQuestionCard(
                     }
                 }
                 QuestionType.LINEAR_SCALE -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (v in question.scaleMin..question.scaleMax) {
                             val selected = value == v.toString()
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (selected) primary else Color.White,
+                                color = if (selected) primary else inputBg,
                                 border = BorderStroke(1.dp, if (selected) primary else borderColor),
                                 onClick = { onValueChange(v.toString()) },
                                 modifier = Modifier.weight(1f).height(48.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = "$v",
-                                        color = if (selected) Color.White else textColor,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    Text("$v", color = if (selected) onPrimary else textColor, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                     }
                     if (question.scaleMinLabel.isNotBlank() || question.scaleMaxLabel.isNotBlank()) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(question.scaleMinLabel, style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
-                            Text(question.scaleMaxLabel, style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                            Text(question.scaleMinLabel, style = MaterialTheme.typography.labelSmall, color = mutedColor)
+                            Text(question.scaleMaxLabel, style = MaterialTheme.typography.labelSmall, color = mutedColor)
                         }
                     }
                 }
                 QuestionType.FILE_UPLOAD -> {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFFF8FAFC),
+                        color = inputBg,
                         border = BorderStroke(1.dp, borderColor),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -625,7 +678,7 @@ private fun PreviewQuestionCard(
                             Text(
                                 text = "Max ${question.filePolicy.maxFiles} • ${question.filePolicy.maxFileSizeMb} MB • ${question.filePolicy.allowedExtensions.joinToString(", ")}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF64748B),
+                                color = mutedColor,
                                 textAlign = TextAlign.Center
                             )
                         }

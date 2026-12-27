@@ -31,7 +31,9 @@ data class AppSettings(
     val defaultMaxFileMb: Int = 10,
     val defaultAllowedExtensions: String = FileUploadPolicy.DEFAULT_ALLOWED_EXTENSIONS.joinToString(", "),
     val uiDirection: LayoutDirectionMode = LayoutDirectionMode.RTL,
-    val themeMode: ThemeModePreference = ThemeModePreference.SYSTEM
+    val themeMode: ThemeModePreference = ThemeModePreference.SYSTEM,
+    val favoriteThemeIds: Set<String> = emptySet(),
+    val lastPingAtMs: Long = 0L
 ) {
     val isBackendConfigured: Boolean
         get() = gasWebAppUrl.isNotBlank() && adminToken.isNotBlank()
@@ -60,6 +62,8 @@ class SettingsDataStore(private val context: Context) {
         val ALLOWED_EXTS = stringPreferencesKey("default_allowed_extensions")
         val UI_DIR = stringPreferencesKey("ui_direction")
         val THEME_MODE = stringPreferencesKey("theme_mode_override")
+        val FAVORITE_THEMES = stringPreferencesKey("favorite_theme_ids_csv")
+        val LAST_PING_AT = stringPreferencesKey("last_ping_at_ms")
     }
 
     val settingsFlow: Flow<AppSettings> = context.formStudioDataStore.data.map { prefs ->
@@ -68,6 +72,11 @@ class SettingsDataStore(private val context: Context) {
         val tokenNeedsReset = encryptedToken.isNotBlank() && decrypted.isBlank()
         val directionStr = prefs[Keys.UI_DIR] ?: LayoutDirectionMode.RTL.name
         val themeModeStr = prefs[Keys.THEME_MODE] ?: ThemeModePreference.SYSTEM.name
+        val favSet = prefs[Keys.FAVORITE_THEMES].orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
         AppSettings(
             gasWebAppUrl = prefs[Keys.GAS_URL].orEmpty(),
             adminToken = decrypted,
@@ -80,7 +89,9 @@ class SettingsDataStore(private val context: Context) {
             uiDirection = runCatching { LayoutDirectionMode.valueOf(directionStr) }
                 .getOrDefault(LayoutDirectionMode.RTL),
             themeMode = runCatching { ThemeModePreference.valueOf(themeModeStr) }
-                .getOrDefault(ThemeModePreference.SYSTEM)
+                .getOrDefault(ThemeModePreference.SYSTEM),
+            favoriteThemeIds = favSet,
+            lastPingAtMs = prefs[Keys.LAST_PING_AT]?.toLongOrNull() ?: 0L
         )
     }
 
@@ -106,6 +117,24 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.ALLOWED_EXTS] = allowedExts
             prefs[Keys.UI_DIR] = uiDirection.name
             prefs[Keys.THEME_MODE] = themeMode.name
+        }
+    }
+
+    suspend fun toggleFavoriteTheme(presetId: String) {
+        context.formStudioDataStore.edit { prefs ->
+            val current = prefs[Keys.FAVORITE_THEMES].orEmpty()
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toMutableSet()
+            if (presetId in current) current.remove(presetId) else current.add(presetId)
+            prefs[Keys.FAVORITE_THEMES] = current.joinToString(",")
+        }
+    }
+
+    suspend fun recordSuccessfulPing(timestampMs: Long = System.currentTimeMillis()) {
+        context.formStudioDataStore.edit { prefs ->
+            prefs[Keys.LAST_PING_AT] = timestampMs.toString()
         }
     }
 }

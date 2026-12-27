@@ -8,7 +8,7 @@ import androidx.room.RoomDatabase
 @Database(
     entities = [FormProjectEntity::class, AuditLogEntity::class],
     version = 1,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class FormStudioDatabase : RoomDatabase() {
     abstract fun formProjectDao(): FormProjectDao

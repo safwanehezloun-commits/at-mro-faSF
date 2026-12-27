@@ -25,11 +25,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
@@ -67,6 +67,9 @@ import com.example.R
 import com.example.core.util.ShareUtils
 import com.example.data.local.FormProjectEntity
 import com.example.domain.model.FormTemplateType
+import com.example.domain.model.ThemeCatalog
+import com.example.domain.model.ThemeMigration
+import com.example.domain.model.ThemePresetId
 import com.example.ui.components.MetricCard
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.PetrolLight
@@ -88,19 +91,23 @@ fun HomeScreen(
     onOpenPublish: (FormProjectEntity) -> Unit,
     onOpenResponses: (FormProjectEntity) -> Unit,
     onOpenSettings: () -> Unit,
+    onDuplicateProject: (FormProjectEntity, Boolean) -> Unit,
     onDeleteProject: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var pendingDelete by remember { mutableStateOf<FormProjectEntity?>(null) }
+    var pendingClone by remember { mutableStateOf<FormProjectEntity?>(null) }
+    var sortByTitle by remember { mutableStateOf(false) }
 
-    val filtered = remember(projects, searchQuery, statusFilter) {
-        projects.filter { p ->
+    val filtered = remember(projects, searchQuery, statusFilter, sortByTitle) {
+        val list = projects.filter { p ->
             val matchQuery = searchQuery.isBlank() ||
                 p.title.contains(searchQuery, ignoreCase = true) ||
                 p.description.contains(searchQuery, ignoreCase = true)
             val matchStatus = statusFilter == "ALL" || p.status.equals(statusFilter, ignoreCase = true)
             matchQuery && matchStatus
         }
+        if (sortByTitle) list.sortedBy { it.title.lowercase() } else list.sortedByDescending { it.updatedAt }
     }
 
     val publishedCount = remember(projects) { projects.count { it.status == "PUBLISHED" } }
@@ -246,6 +253,13 @@ fun HomeScreen(
                                 modifier = Modifier.testTag("filter_chip_$key")
                             )
                         }
+                        item {
+                            FilterChip(
+                                selected = sortByTitle,
+                                onClick = { sortByTitle = !sortByTitle },
+                                label = { Text(if (sortByTitle) "ترتيب: الاسم" else "ترتيب: الأحدث") }
+                            )
+                        }
                     }
                 }
             }
@@ -275,6 +289,7 @@ fun HomeScreen(
                     onPreview = { onOpenPreview(project) },
                     onPublish = { onOpenPublish(project) },
                     onResponses = { onOpenResponses(project) },
+                    onClone = { pendingClone = project },
                     onDelete = { pendingDelete = project }
                 )
             }
@@ -300,6 +315,30 @@ fun HomeScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    pendingClone?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingClone = null },
+            title = { Text("استنساخ المشروع") },
+            text = { Text("اختر ما تريد نسخه من \"${target.title}\":") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDuplicateProject(target, true)
+                        pendingClone = null
+                    }
+                ) { Text("نسخ كامل مع الأسئلة") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        onDuplicateProject(target, false)
+                        pendingClone = null
+                    }
+                ) { Text("التصميم والإعدادات فقط") }
             }
         )
     }
@@ -367,10 +406,15 @@ private fun ProjectItemCard(
     onPreview: () -> Unit,
     onPublish: () -> Unit,
     onResponses: () -> Unit,
+    onClone: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val template = runCatching { FormTemplateType.valueOf(project.templateName) }
-        .getOrDefault(FormTemplateType.MINIMAL)
+    val presetName = remember(project.templateName) {
+        val pid = runCatching { ThemePresetId.valueOf(project.templateName) }.getOrNull()
+            ?: runCatching { ThemeMigration.presetForLegacy(FormTemplateType.valueOf(project.templateName)) }.getOrNull()
+            ?: ThemePresetId.MINIMALISM
+        ThemeCatalog.get(pid).nameEn
+    }
 
     Surface(
         modifier = Modifier
@@ -395,7 +439,7 @@ private fun ProjectItemCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${project.questionCount} سؤال • ${template.labelEn} • v${project.schemaVersion}",
+                        text = "${project.questionCount} سؤال • $presetName • v${project.schemaVersion}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -448,6 +492,9 @@ private fun ProjectItemCard(
                     }
                     IconButton(onClick = onResponses, modifier = Modifier.testTag("project_responses_btn")) {
                         Icon(Icons.Filled.BarChart, contentDescription = "الردود", modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(onClick = onClone, modifier = Modifier.testTag("project_clone_btn")) {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = "استنساخ", modifier = Modifier.size(20.dp))
                     }
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.testTag("project_delete_btn")) {

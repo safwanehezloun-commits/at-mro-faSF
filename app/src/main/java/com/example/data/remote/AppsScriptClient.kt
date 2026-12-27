@@ -31,6 +31,14 @@ data class RemoteUploadItem(
     val uploadStatus: String = "LINKED"
 )
 
+data class RemoteResponseItem(
+    val submissionId: String,
+    val submittedAt: String,
+    val answersJson: String,
+    val uploadCount: Int,
+    val status: String = "accepted"
+)
+
 data class FormStatsData(
     val formId: String,
     val responseCount: Int,
@@ -38,7 +46,10 @@ data class FormStatsData(
     val page: Int,
     val pageSize: Int,
     val hasMoreUploads: Boolean,
+    val hasMoreResponses: Boolean = false,
     val lastSubmissionAt: String?,
+    val lastCleanupAt: String? = null,
+    val responses: List<RemoteResponseItem> = emptyList(),
     val uploads: List<RemoteUploadItem>,
     val csvPreview: String?
 )
@@ -183,18 +194,37 @@ class AppsScriptClient {
                         )
                     }
                 }
+                val responsesArr = d.optJSONArray("responses") ?: JSONArray()
+                val responses = buildList {
+                    for (i in 0 until responsesArr.length()) {
+                        val r = responsesArr.optJSONObject(i) ?: continue
+                        add(
+                            RemoteResponseItem(
+                                submissionId = r.optString("submission_id"),
+                                submittedAt = r.optString("submitted_at"),
+                                answersJson = r.optString("answers_json", "{}"),
+                                uploadCount = r.optInt("upload_count", 0),
+                                status = r.optString("status", "accepted")
+                            )
+                        )
+                    }
+                }
+                val responseCount = d.optInt("responseCount", responses.size)
                 val totalUploads = d.optInt("totalUploads", uploads.size)
                 val safePage = d.optInt("page", page)
                 val safeSize = d.optInt("pageSize", pageSize)
                 BackendResult.Ok(
                     FormStatsData(
                         formId = formId,
-                        responseCount = d.optInt("responseCount", 0),
+                        responseCount = responseCount,
                         totalUploads = totalUploads,
                         page = safePage,
                         pageSize = safeSize,
                         hasMoreUploads = safePage * safeSize < totalUploads,
+                        hasMoreResponses = safePage * safeSize < responseCount,
                         lastSubmissionAt = d.optString("lastSubmissionAt").takeIf { it.isNotBlank() && it != "null" },
+                        lastCleanupAt = d.optString("lastCleanupAt").takeIf { it.isNotBlank() && it != "null" },
+                        responses = responses,
                         uploads = uploads,
                         csvPreview = d.optString("csv").takeIf { it.isNotBlank() && it != "null" }
                     )

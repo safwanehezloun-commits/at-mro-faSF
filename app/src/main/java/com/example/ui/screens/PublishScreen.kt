@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FolderOpen
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -34,12 +36,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.util.ShareUtils
 import com.example.data.local.FormProjectEntity
+import com.example.data.renderer.FormHtmlRenderer
+import com.example.domain.model.ExtractionQuality
 import com.example.domain.model.FormSchema
+import com.example.domain.model.ThemeCatalog
 import com.example.ui.components.FormStudioTopBar
 import com.example.ui.components.NoticeBanner
 import com.example.ui.components.QrCodeCard
@@ -57,15 +64,21 @@ fun PublishScreen(
     onTogglePause: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenResponses: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    workflowHeader: (@Composable () -> Unit)? = null
 ) {
     val context = LocalContext.current
     val longUrl = project?.publishedLongUrl
     val shortUrl = project?.publishedShortUrl
     val isPaused = project?.status == "PAUSED"
+    val activePreset = ThemeCatalog.get(schema.theme.resolvedPresetId)
+    val warningsCount = schema.questions.count { it.importStatus != ExtractionQuality.EXTRACTED }
+    val hasQuestions = schema.questions.isNotEmpty()
 
     Column(modifier = Modifier.fillMaxSize()) {
         FormStudioTopBar(title = "النشر والروابط", onBack = onBack)
+
+        workflowHeader?.invoke()
 
         Column(
             modifier = Modifier
@@ -86,6 +99,21 @@ fun PublishScreen(
                     Icon(Icons.Filled.Settings, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text("الذهاب إلى إعدادات الخلفية")
+                }
+            }
+
+            // Pre-publish checklist card
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("فحص الجاهزية قبل النشر", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                    CheckRow(ok = hasQuestions, text = if (hasQuestions) "المخطط جاهز ويحتوي على ${schema.questions.size} عنصر" else "أضف سؤالًا واحدًا على الأقل قبل النشر")
+                    CheckRow(ok = warningsCount == 0, text = if (warningsCount == 0) "لا توجد عناصر غير مؤكدة أو تحذيرات استيراد" else "يوجد $warningsCount عنصر يحتاج مراجعة (تحذير استيراد)")
+                    CheckRow(ok = isBackendConfigured, text = if (isBackendConfigured) "ربط Google Apps Script مفعّل" else "إعدادات Apps Script / ADMIN_TOKEN غير مكتملة")
+                    CheckRow(ok = true, text = "المحرك الموحّد v${FormHtmlRenderer.ENGINE_VERSION} • ${activePreset.nameAr} (${schema.theme.resolvedFlowMode.labelEn})")
                 }
             }
 
@@ -111,14 +139,14 @@ fun PublishScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "القالب: ${schema.theme.template.labelAr} • ${schema.questions.size} عنصر",
+                        text = "الثيم: ${activePreset.nameAr} • التدفق: ${schema.theme.resolvedFlowMode.labelAr}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     Button(
                         onClick = onPublish,
-                        enabled = !publishState.isBusy && isBackendConfigured,
+                        enabled = !publishState.isBusy && isBackendConfigured && hasQuestions,
                         modifier = Modifier.fillMaxWidth().height(52.dp).testTag("publish_action_button"),
                         shape = MaterialTheme.shapes.medium
                     ) {
@@ -155,10 +183,9 @@ fun PublishScreen(
                 }
             }
 
-            // Both Direct & Short URLs card
             if (!longUrl.isNullOrBlank()) {
                 UrlShareCard(
-                    title = "الرابط المباشر الدائم (Apps Script /exec)",
+                    title = "الرابط الأساسي الدائم (Google Apps Script /exec)",
                     url = longUrl,
                     onCopy = { ShareUtils.copyToClipboard(context, "Form Direct URL", longUrl) },
                     onShare = { ShareUtils.shareText(context, schema.title, longUrl) },
@@ -167,7 +194,7 @@ fun PublishScreen(
 
                 if (!shortUrl.isNullOrBlank()) {
                     UrlShareCard(
-                        title = "الرابط المختصر (is.gd محفوظ محليًا)",
+                        title = "رابط مختصر اختياري (طرف ثالث: is.gd)",
                         url = shortUrl,
                         onCopy = { ShareUtils.copyToClipboard(context, "Form Short URL", shortUrl) },
                         onShare = { ShareUtils.shareText(context, schema.title, shortUrl) },
@@ -175,7 +202,6 @@ fun PublishScreen(
                     )
                 }
 
-                // Separate Storage Links
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surface,
@@ -209,13 +235,28 @@ fun PublishScreen(
                     }
                 }
 
-                // Local QR code
                 QrCodeCard(
                     url = shortUrl ?: longUrl,
                     caption = "امسح الرمز لفتح النموذج المنشور مباشرة على أي هاتف"
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun CheckRow(ok: Boolean, text: String) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = if (ok) Icons.Filled.CheckCircle else Icons.Filled.Warning,
+            contentDescription = null,
+            tint = if (ok) Color(0xFF059669) else Color(0xFFD97706),
+            modifier = Modifier.size(18.dp)
+        )
+        Text(text, style = MaterialTheme.typography.bodySmall)
     }
 }
 

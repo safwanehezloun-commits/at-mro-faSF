@@ -69,7 +69,8 @@ fun FormEditorScreen(
     onOpenDesignStudio: () -> Unit,
     onOpenPreview: () -> Unit,
     onOpenPublish: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    workflowHeader: (@Composable () -> Unit)? = null
 ) {
     var editingQuestion by remember { mutableStateOf<FormQuestion?>(null) }
     var showJsonDialog by remember { mutableStateOf(false) }
@@ -99,6 +100,8 @@ fun FormEditorScreen(
                 }
             }
         )
+
+        workflowHeader?.invoke()
 
         LazyColumn(
             modifier = Modifier.weight(1f),
@@ -133,7 +136,7 @@ fun FormEditorScreen(
                             ) {
                                 Icon(Icons.Filled.Palette, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(schema.theme.template.labelEn)
+                                Text(com.example.domain.model.ThemeCatalog.get(schema.theme.resolvedPresetId).nameAr, maxLines = 1)
                             }
                             OutlinedButton(
                                 onClick = onOpenPreview,

@@ -166,6 +166,13 @@ fun SettingsScreen(
                     connectionState.message?.let { msg ->
                         NoticeBanner(text = msg, isError = connectionState.isError)
                     }
+                    if (settings.lastPingAtMs > 0L) {
+                        Text(
+                            text = "آخر فحص اتصال ناجح: ${com.example.core.util.ShareUtils.formatTimestamp(settings.lastPingAtMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -254,6 +261,22 @@ fun SettingsScreen(
                 Icon(Icons.Filled.Save, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("حفظ الإعدادات بأمان")
+            }
+
+            // Privacy & Data Retention disclosure card
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("الخصوصية والاحتفاظ بالبيانات", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "• تُحفظ مشاريعك ومسوداتك محليًا على جهازك فقط.\n• عند النشر، تُرسل إجابات المستجيبين وملفاتهم إلى حساب Google الخاص بك (ملف Sheets منفصل ومجلد Drive منفصل لكل نموذج) ولا تُرسل إلى نموذج Google Forms الأصلي.\n• حذف مشروع من التطبيق لا يحذف ملفات Google Sheets أو Drive تلقائيًا.\n• لا يجمع FormStudio أي بيانات تحليلات خارجية ولا يستخدم مفتاح Gemini أو Firebase في الإصدار المستقر.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             Spacer(Modifier.height(16.dp))

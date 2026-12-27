@@ -12,6 +12,7 @@ import com.example.data.remote.FormStatsData
 import com.example.data.repository.FormStudioRepository
 import com.example.data.repository.SchemaLoadResult
 import com.example.domain.model.ChoiceOption
+import com.example.domain.model.FormFlowMode
 import com.example.domain.model.FormQuestion
 import com.example.domain.model.FormSchema
 import com.example.domain.model.FormThemeConfig
@@ -19,6 +20,7 @@ import com.example.domain.model.ImportReport
 import com.example.domain.model.ImportResult
 import com.example.domain.model.LayoutDirectionMode
 import com.example.domain.model.QuestionType
+import com.example.domain.model.ThemePresetId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -232,6 +234,25 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
         }
     }
 
+    fun duplicateProject(entity: FormProjectEntity, includeQuestions: Boolean) {
+        viewModelScope.launch {
+            when (val res = repository.duplicateProject(entity, includeQuestions)) {
+                is SchemaLoadResult.Corrupted -> _uiState.update {
+                    it.copy(corruptedSchema = CorruptedSchemaState(entity.title, res.errorMessage, res.rawJson))
+                }
+                is SchemaLoadResult.Success -> _uiState.update {
+                    it.copy(snackbarMessage = if (includeQuestions) "تم استنساخ المشروع بالكامل." else "تم نسخ التصميم والإعدادات فقط.")
+                }
+            }
+        }
+    }
+
+    fun toggleFavoriteTheme(presetId: String) {
+        viewModelScope.launch {
+            repository.toggleFavoriteTheme(presetId)
+        }
+    }
+
     fun updateImportUrl(url: String) {
         _uiState.update {
             it.copy(importState = it.importState.copy(urlInput = url, errorTitle = null, errorDetail = null))
@@ -304,6 +325,14 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
 
     fun updateTheme(transform: (FormThemeConfig) -> FormThemeConfig) {
         updateActiveSchema { schema -> schema.copy(theme = transform(schema.theme)) }
+    }
+
+    fun switchPreset(presetId: ThemePresetId) {
+        updateTheme { it.withPreset(presetId) }
+    }
+
+    fun switchFlowMode(flowMode: FormFlowMode) {
+        updateTheme { it.copy(flowMode = flowMode) }
     }
 
     fun addQuestion(type: QuestionType) {
@@ -444,7 +473,10 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
                 is BackendResult.Ok -> {
                     val prev = _uiState.value.selectedStats
                     val merged = if (append && prev != null && prev.formId == res.data.formId) {
-                        res.data.copy(uploads = (prev.uploads + res.data.uploads).distinctBy { it.fileId })
+                        res.data.copy(
+                            responses = (prev.responses + res.data.responses).distinctBy { it.submissionId },
+                            uploads = (prev.uploads + res.data.uploads).distinctBy { it.fileId }
+                        )
                     } else {
                         res.data
                     }

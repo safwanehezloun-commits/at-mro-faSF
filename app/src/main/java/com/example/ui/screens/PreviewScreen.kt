@@ -39,22 +39,21 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.core.util.ShareUtils
 import com.example.data.renderer.FormHtmlRenderer
+import com.example.domain.model.FormFlowMode
 import com.example.domain.model.FormSchema
-import com.example.domain.model.FormTemplateType
+import com.example.domain.model.ThemeCatalog
+import com.example.domain.model.ThemePresetId
 import com.example.ui.components.FormStudioTopBar
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
-/**
- * PreviewScreen uses our fast, 100% crash-free native interactive Compose preview engine
- * by default (zero Chromium WebView renderer process crashes on emulators/low-memory devices),
- * plus a one-tap HTML inspector to copy/share the exact standalone HTML/CSS/JS output.
- */
 @Composable
 fun PreviewScreen(
     schema: FormSchema,
-    onSwitchTemplate: (FormTemplateType) -> Unit,
+    onSwitchPreset: (ThemePresetId) -> Unit,
+    onSwitchFlowMode: (FormFlowMode) -> Unit,
     onOpenPublish: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    workflowHeader: (@Composable () -> Unit)? = null
 ) {
     val context = LocalContext.current
     var showHtmlDialog by remember { mutableStateOf(false) }
@@ -68,7 +67,7 @@ fun PreviewScreen(
                     onClick = { showHtmlDialog = true },
                     modifier = Modifier.testTag("preview_html_button")
                 ) {
-                    Icon(Icons.Filled.Code, contentDescription = "معاينة كود HTML")
+                    Icon(Icons.Filled.Code, contentDescription = "معاينة كود HTML الموحّد")
                 }
                 IconButton(
                     onClick = onOpenPublish,
@@ -79,20 +78,31 @@ fun PreviewScreen(
             }
         )
 
-        // Instant template switcher bar
+        workflowHeader?.invoke()
+
+        // Quick 30-theme switcher + FlowMode toggle
         Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 1.dp) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(FormTemplateType.entries) { tpl ->
-                    FilterChip(
-                        selected = schema.theme.template == tpl,
-                        onClick = { onSwitchTemplate(tpl) },
-                        label = { Text(tpl.labelEn) },
-                        modifier = Modifier.testTag("preview_chip_${tpl.name.lowercase()}")
-                    )
+            Column {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(FormFlowMode.entries) { fm ->
+                        FilterChip(
+                            selected = schema.theme.resolvedFlowMode == fm,
+                            onClick = { onSwitchFlowMode(fm) },
+                            label = { Text(fm.labelEn) }
+                        )
+                    }
+                    items(ThemeCatalog.allThemes, key = { it.id.name }) { preset ->
+                        FilterChip(
+                            selected = schema.theme.resolvedPresetId == preset.id,
+                            onClick = { onSwitchPreset(preset.id) },
+                            label = { Text("${preset.number}. ${preset.nameEn}") },
+                            modifier = Modifier.testTag("preview_chip_${preset.id.name.lowercase()}")
+                        )
+                    }
                 }
             }
         }
@@ -104,14 +114,14 @@ fun PreviewScreen(
     }
 
     if (showHtmlDialog) {
-        val generatedHtml = remember(schema) { FormHtmlRenderer.renderPreviewHtml(schema, isPreviewMode = false) }
+        val generatedHtml = remember(schema) { FormHtmlRenderer.renderPreviewHtml(schema, isPreviewMode = true) }
         AlertDialog(
             onDismissRequest = { showHtmlDialog = false },
-            title = { Text("كود HTML المستقل للنموذج", style = MaterialTheme.typography.titleLarge) },
+            title = { Text("كود HTML الموحّد (Engine v${FormHtmlRenderer.ENGINE_VERSION})", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "نسخة HTML/CSS/JS كاملة وجاهزة للاستضافة أو المراجعة.",
+                        text = "نفس المحرك المستخدم حرفيًا داخل Apps Script Index.html لضمان تطابق المعاينة مع الصفحة المنشورة.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

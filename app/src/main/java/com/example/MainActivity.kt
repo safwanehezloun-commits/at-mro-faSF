@@ -206,6 +206,7 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                             onOpenPublish = { viewModel.openProject(it, AppRoute.PUBLISH) },
                             onOpenResponses = { viewModel.openProject(it, AppRoute.RESPONSES) },
                             onOpenSettings = { viewModel.navigateTo(AppRoute.SETTINGS) },
+                            onDuplicateProject = viewModel::duplicateProject,
                             onDeleteProject = viewModel::deleteProject
                         )
 
@@ -246,7 +247,13 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                                     onOpenDesignStudio = { viewModel.navigateTo(AppRoute.DESIGN_STUDIO) },
                                     onOpenPreview = { viewModel.navigateTo(AppRoute.PREVIEW) },
                                     onOpenPublish = { viewModel.navigateTo(AppRoute.PUBLISH) },
-                                    onBack = { viewModel.navigateBack() }
+                                    onBack = { viewModel.navigateBack() },
+                                    workflowHeader = {
+                                        com.example.ui.components.WorkflowStepperBar(
+                                            currentStepIndex = 0,
+                                            onSelectStep = { idx -> navigateWorkflowStep(idx, viewModel) }
+                                        )
+                                    }
                                 )
                             } else {
                                 viewModel.navigateTo(AppRoute.HOME, clearStack = true)
@@ -258,6 +265,8 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                             if (schema != null) {
                                 DesignStudioScreen(
                                     schema = schema,
+                                    favoriteThemeIds = settings.favoriteThemeIds,
+                                    onToggleFavorite = viewModel::toggleFavoriteTheme,
                                     onUpdateTheme = viewModel::updateTheme,
                                     onUpdateDirection = { dir ->
                                         viewModel.updateActiveSchema {
@@ -265,7 +274,13 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                                         }
                                     },
                                     onOpenPreview = { viewModel.navigateTo(AppRoute.PREVIEW) },
-                                    onBack = { viewModel.navigateBack() }
+                                    onBack = { viewModel.navigateBack() },
+                                    workflowHeader = {
+                                        com.example.ui.components.WorkflowStepperBar(
+                                            currentStepIndex = 1,
+                                            onSelectStep = { idx -> navigateWorkflowStep(idx, viewModel) }
+                                        )
+                                    }
                                 )
                             } else {
                                 viewModel.navigateTo(AppRoute.HOME, clearStack = true)
@@ -277,9 +292,16 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                             if (schema != null) {
                                 PreviewScreen(
                                     schema = schema,
-                                    onSwitchTemplate = { tpl -> viewModel.updateTheme { it.copy(template = tpl) } },
+                                    onSwitchPreset = viewModel::switchPreset,
+                                    onSwitchFlowMode = viewModel::switchFlowMode,
                                     onOpenPublish = { viewModel.navigateTo(AppRoute.PUBLISH) },
-                                    onBack = { viewModel.navigateBack() }
+                                    onBack = { viewModel.navigateBack() },
+                                    workflowHeader = {
+                                        com.example.ui.components.WorkflowStepperBar(
+                                            currentStepIndex = 2,
+                                            onSelectStep = { idx -> navigateWorkflowStep(idx, viewModel) }
+                                        )
+                                    }
                                 )
                             } else {
                                 viewModel.navigateTo(AppRoute.HOME, clearStack = true)
@@ -298,7 +320,13 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                                     onTogglePause = viewModel::togglePauseActiveForm,
                                     onOpenSettings = { viewModel.navigateTo(AppRoute.SETTINGS) },
                                     onOpenResponses = { viewModel.navigateTo(AppRoute.RESPONSES) },
-                                    onBack = { viewModel.navigateBack() }
+                                    onBack = { viewModel.navigateBack() },
+                                    workflowHeader = {
+                                        com.example.ui.components.WorkflowStepperBar(
+                                            currentStepIndex = 3,
+                                            onSelectStep = { idx -> navigateWorkflowStep(idx, viewModel) }
+                                        )
+                                    }
                                 )
                             } else {
                                 viewModel.navigateTo(AppRoute.HOME, clearStack = true)
@@ -308,6 +336,7 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                         AppRoute.RESPONSES -> ResponsesScreen(
                             projects = projects,
                             activeProject = uiState.activeProject,
+                            activeSchema = uiState.activeSchema,
                             stats = uiState.selectedStats,
                             isLoadingStats = uiState.isLoadingStats,
                             statsError = uiState.statsError,
@@ -315,7 +344,7 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                             auditLogs = auditLogs,
                             onSelectProject = { viewModel.openProject(it, AppRoute.RESPONSES) },
                             onRefreshStats = { viewModel.refreshActiveStats(page = 1, append = false) },
-                            onLoadMoreUploads = { nextPage -> viewModel.refreshActiveStats(page = nextPage, append = true) },
+                            onLoadMore = { nextPage -> viewModel.refreshActiveStats(page = nextPage, append = true) },
                             onExportCsv = viewModel::exportActiveCsv,
                             onCsvHandled = viewModel::clearExportedCsv,
                             onClearLogs = viewModel::clearLogs,
@@ -376,5 +405,19 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                 )
             }
         }
+    }
+}
+
+private fun navigateWorkflowStep(stepIdx: Int, viewModel: FormStudioViewModel) {
+    val target = when (stepIdx) {
+        0 -> AppRoute.EDITOR
+        1 -> AppRoute.DESIGN_STUDIO
+        2 -> AppRoute.PREVIEW
+        3 -> AppRoute.PUBLISH
+        else -> AppRoute.RESPONSES
+    }
+    viewModel.navigateTo(target)
+    if (target == AppRoute.RESPONSES) {
+        viewModel.refreshActiveStats(page = 1, append = false)
     }
 }

@@ -253,3 +253,58 @@ fun JsonSchemaDialog(
         }
     )
 }
+
+@Composable
+fun WorkflowStepperBar(
+    currentStepIndex: Int,
+    onSelectStep: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val steps = listOf("الأسئلة", "التصميم", "المعاينة", "النشر", "الردود")
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            steps.forEachIndexed { idx, label ->
+                val isCurrent = idx == currentStepIndex
+                val isDone = idx < currentStepIndex
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = when {
+                        isCurrent -> MaterialTheme.colorScheme.primary
+                        isDone -> MaterialTheme.colorScheme.primaryContainer
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    onClick = { onSelectStep(idx) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("workflow_step_$idx")
+                ) {
+                    Text(
+                        text = "${idx + 1}. $label",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = when {
+                            isCurrent -> MaterialTheme.colorScheme.onPrimary
+                            isDone -> MaterialTheme.colorScheme.onPrimaryContainer
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                }
+            }
+        }
+    }
+}
