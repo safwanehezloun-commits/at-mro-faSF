@@ -118,7 +118,13 @@ fun ResponsesScreen(
 
     LaunchedEffect(exportedCsv) {
         if (!exportedCsv.isNullOrBlank()) {
-            ShareUtils.shareText(context, "${currentProj?.title ?: "responses"}.csv", exportedCsv)
+            ShareUtils.shareFile(
+                context = context,
+                fileName = "${currentProj?.title ?: "responses"}.csv",
+                content = exportedCsv,
+                mimeType = "text/csv",
+                sanitize = false
+            )
             onCsvHandled()
         }
     }

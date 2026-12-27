@@ -389,4 +389,83 @@ class FormStudioUnitTests {
         assertEquals("أخرى: إجابة خاصة", merged["q1"])
         assertEquals("أ، أخرى: خيار مخصص", merged["q2"])
     }
+
+    @Test
+    fun backendExport_r1_codeGsAndManifestArePureAsciiWithEnglishOwnerError() {
+        val code = AppsScriptTemplates.codeGs
+        val manifest = AppsScriptTemplates.manifestJson
+        assertFalse("R1: Code.gs must contain ASCII characters only", Regex("[^\\x00-\\x7F]").containsMatchIn(code))
+        assertFalse("R1: appsscript.json must contain ASCII characters only", Regex("[^\\x00-\\x7F]").containsMatchIn(manifest))
+        assertTrue(
+            "R1: assertOwnerContext_ must throw English FORBIDDEN error",
+            code.contains("throw { code: 'FORBIDDEN', message: 'Owner context required' };")
+        )
+    }
+
+    @Test
+    fun backendExport_r2_exportSanitizerStripsHiddenBidiAndBomButPreservesZwnjZwj() {
+        val dirty = "\uFEFF\u202Bline1\u202C\r\n\u061C\u200B\u200E\u200F\u202A\u202D\u202E\u2066\u2067\u2068\u2069ok\r\nsemi\u200Cjoin\u200Dzero"
+        val cleaned = com.example.core.util.ExportSanitizer.clean(dirty)
+        assertEquals("line1\nok\nsemi\u200Cjoin\u200Dzero", cleaned)
+        assertTrue("R2: ZWNJ (U+200C) must be preserved", cleaned.contains('\u200C'))
+        assertTrue("R2: ZWJ (U+200D) must be preserved", cleaned.contains('\u200D'))
+        assertFalse("R2: CRLF must be normalized to LF", cleaned.contains('\r'))
+    }
+
+    @Test
+    fun backendExport_r3_zipContainsExactUtf8NoBomFilesMatchingSha256() {
+        val files = listOf(
+            com.example.data.remote.BackendExportFile("Code.gs", AppsScriptTemplates.codeGs, "text/plain"),
+            com.example.data.remote.BackendExportFile("Index.html", AppsScriptTemplates.indexHtml, "text/html"),
+            com.example.data.remote.BackendExportFile("appsscript.json", AppsScriptTemplates.manifestJson, "application/json"),
+            com.example.data.remote.BackendExportFile("README.txt", AppsScriptTemplates.readmeTxt, "text/plain")
+        )
+        val zipBytes = com.example.core.util.ShareUtils.buildBackendZipBytes(files)
+        val extracted = mutableMapOf<String, ByteArray>()
+        java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                extracted[entry.name] = zis.readBytes()
+                zis.closeEntry()
+            }
+        }
+        assertEquals(setOf("Code.gs", "Index.html", "appsscript.json", "README.txt"), extracted.keys)
+        files.forEach { expected ->
+            val actualBytes = extracted[expected.fileName]!!
+            assertFalse("${expected.fileName} must not start with UTF-8 BOM", actualBytes.size >= 3 && actualBytes[0] == 0xEF.toByte() && actualBytes[1] == 0xBB.toByte() && actualBytes[2] == 0xBF.toByte())
+            assertEquals(
+                "SHA-256 mismatch for ${expected.fileName}",
+                expected.sha256Hex,
+                com.example.core.util.ExportSanitizer.sha256Hex(actualBytes)
+            )
+        }
+    }
+
+    @Test
+    fun backendExport_r4_standaloneBackendAndAssetsMatchGeneratedOutputs() {
+        val rootBackend = listOf(java.io.File("../backend"), java.io.File("backend")).first { it.isDirectory }
+        val assetsBackend = listOf(java.io.File("src/main/assets/backend"), java.io.File("app/src/main/assets/backend")).first { it.isDirectory }
+
+        // If Index.html needs syncing, this test verifies zero drift against FormHtmlRenderer.buildAppsScriptIndexHtml()
+        val expectedIndex = AppsScriptTemplates.indexHtml
+        val actualIndexFile = java.io.File(rootBackend, "Index.html")
+        assertTrue("backend/Index.html must exist", actualIndexFile.isFile)
+        assertEquals(
+            "backend/Index.html must match FormHtmlRenderer.buildAppsScriptIndexHtml()",
+            expectedIndex,
+            actualIndexFile.readText(Charsets.UTF_8)
+        )
+
+        listOf("Code.gs", "Index.html", "appsscript.json", "README.txt").forEach { name ->
+            val bFile = java.io.File(rootBackend, name)
+            val aFile = java.io.File(assetsBackend, name)
+            assertTrue("Missing backend/$name", bFile.isFile)
+            assertTrue("Missing app/src/main/assets/backend/$name", aFile.isFile)
+            assertEquals(
+                "Asset mismatch for $name",
+                com.example.core.util.ExportSanitizer.sha256Hex(bFile.readBytes()),
+                com.example.core.util.ExportSanitizer.sha256Hex(aFile.readBytes())
+            )
+        }
+    }
 }

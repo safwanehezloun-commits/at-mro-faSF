@@ -661,7 +661,7 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
             when (val res = repository.testBackendConnection(gasUrl, adminToken)) {
                 is BackendResult.Ok -> {
                     _uiState.update {
-                        it.copy(connectionTestState = BackendActionState(isBusy = false, message = "تم الاتصال بنجاح بخلفية Apps Script!"))
+                        it.copy(connectionTestState = BackendActionState(isBusy = false, message = res.data))
                     }
                 }
                 is BackendResult.Err -> {

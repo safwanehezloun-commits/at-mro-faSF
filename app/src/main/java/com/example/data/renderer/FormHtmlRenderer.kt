@@ -115,12 +115,14 @@ const FORM_ID = '<?= formId ?>';
 google.script.run.withSuccessHandler(function(res){
   const app = document.getElementById('app');
   if (!res || !res.ok || !res.schema) {
-    app.innerHTML = '<div class="hero-card"><h3>' + esc(res ? res.error : 'تعذر تحميل النموذج.') + '</h3></div>';
+    const errText = fsLocalizeErr(res, document.documentElement.dir !== 'rtl' ? false : true);
+    app.innerHTML = '<div class="hero-card"><h3><bdi>' + esc(errText) + '</bdi></h3></div>';
     return;
   }
   renderFormStudio(app, res.schema, false, FORM_ID);
 }).withFailureHandler(function(err){
-  document.getElementById('app').innerHTML = '<div class="hero-card"><h3>' + esc(err && err.message ? err.message : 'تعذر الاتصال بالخادم.') + '</h3></div>';
+  const msg = err && err.message ? err.message : 'تعذر الاتصال بالخادم.';
+  document.getElementById('app').innerHTML = '<div class="hero-card"><h3><bdi>' + esc(msg) + '</bdi></h3></div>';
 }).getPublishedForm(FORM_ID);
             """.trimIndent()
         } else {
@@ -300,6 +302,36 @@ const UPLOADED_CACHE = {};
 function fileFingerprint(qid, f){ return qid + '|' + (f.name||'') + '|' + Number(f.size||0) + '|' + Number(f.lastModified||0); }
 
 function esc(s){ const d=document.createElement('div'); d.textContent=s==null?'':String(s); return d.innerHTML; }
+function fsLocalizeErr(res, isRtl){
+  if (!res) return isRtl ? 'تعذر الاتصال بالخادم.' : 'Server connection failed.';
+  if (!isRtl) return res.error || res.message || 'Request failed.';
+  const map = {
+    FORBIDDEN: 'غير مصرح بتنفيذ هذا الإجراء.',
+    FORM_NOT_FOUND: 'النموذج غير موجود.',
+    FORM_PAUSED: 'هذا النموذج متوقف مؤقتًا ولا يستقبل ردودًا.',
+    SCHEMA_MISSING: 'ملف تعريف النموذج مفقود.',
+    INVALID_UPLOAD_IDS: 'معرفات الرفع غير مكتملة.',
+    INVALID_QUESTION: 'حقل رفع الملفات غير موجود في النموذج.',
+    DOUBLE_EXTENSION_BLOCKED: 'اسم الملف يحتوي على امتداد مزدوج محظور لأسباب أمنية.',
+    DISALLOWED_EXTENSION: 'نوع الملف غير مسموح به.',
+    FILE_TOO_LARGE: 'حجم الملف يتجاوز الحد المسموح.',
+    MIME_MISMATCH: 'محتوى الملف لا يطابق الامتداد المعلن.',
+    RATE_LIMITED: 'تم تجاوز حد الطلبات مؤقتًا، أعد المحاولة خلال دقيقة.',
+    MAX_FILES_EXCEEDED: 'تم تجاوز الحد الأقصى لعدد الملفات.',
+    SUBMISSION_QUOTA_EXCEEDED: 'تجاوز إجمالي حجم الملفات في هذا الإرسال الحد الآمن (25 MB).',
+    UPLOAD_DRIVE_FAILED: 'فشل حفظ الملف في Drive وتم تحرير الحصة.',
+    INVALID_TOKEN: 'رمز المرفق غير صالح أو منتهي الصلاحية.',
+    SPAM_REJECTED: 'تم رفض الطلب.',
+    PAYLOAD_TOO_LARGE: 'حجم الإرسال يتجاوز الحد المسموح (100 KB).',
+    INVALID_REQUEST: 'بيانات الإرسال غير صالحة.',
+    VALIDATION_FAILED: 'يرجى التحقق من صحة الإجابات المدخلة.',
+    QUOTA_EXCEEDED: 'تم الوصول مؤقتًا لحصة Google Apps Script اليومية. يرجى المحاولة لاحقًا.'
+  };
+  if (res.code && map[res.code]) {
+    return (res.code === 'VALIDATION_FAILED' && res.error) ? (map[res.code] + ' (' + res.error + ')') : map[res.code];
+  }
+  return res.error || res.message || 'حدث خطأ أثناء تنفيذ الطلب.';
+}
 function safeHex(h, fb){ return /^#[0-9A-Fa-f]{6}$/.test(String(h||'').trim()) ? String(h).trim() : fb; }
 function safeWidth(w){ return w==='NARROW'?'560px':(w==='WIDE'?'920px':'720px'); }
 function fontCss(fn){
@@ -578,7 +610,7 @@ function renderFormStudio(app, s, isPreview, formId) {
           if (statEl) statEl.textContent = (isRtl?'جاري رفع: ':'Uploading: ') + f.name;
           const b64 = await readFileBase64(f);
           const upRes = await callGas('uploadAllowedFile', { formId: formId, submissionId: CURRENT_SUB_ID, questionId: qid, filename: f.name, base64: b64 });
-          if (!upRes || !upRes.ok) throw new Error(upRes ? upRes.error : 'File upload failed');
+          if (!upRes || !upRes.ok) throw new Error(fsLocalizeErr(upRes, isRtl));
           const tokenObj = { fileId: upRes.file_id, token: upRes.upload_token, questionId: qid };
           UPLOADED_CACHE[fp] = tokenObj;
           uploadTokens.push(tokenObj);
@@ -593,14 +625,14 @@ function renderFormStudio(app, s, isPreview, formId) {
         answers: answers, answersOther: answersOther, uploadTokens: uploadTokens
       });
       if (!subRes || subRes.ok !== true || !subRes.receiptId) {
-        throw new Error(subRes ? subRes.error : (isRtl?'لم يؤكد الخادم حفظ الإجابة.':'Server did not confirm submission.'));
+        throw new Error(subRes ? fsLocalizeErr(subRes, isRtl) : (isRtl?'لم يؤكد الخادم حفظ الإجابة.':'Server did not confirm submission.'));
       }
       Object.keys(UPLOADED_CACHE).forEach(k=>{ delete UPLOADED_CACHE[k]; });
       document.getElementById('fsForm').style.display = 'none';
       document.getElementById('okCard').style.display = 'block';
-      document.getElementById('rcpt').textContent = (isRtl?'رقم الإيصال المؤكد: ':'Receipt ID: ') + subRes.receiptId;
+      document.getElementById('rcpt').innerHTML = (isRtl?'رقم الإيصال المؤكد: ':'Receipt ID: ') + '<bdi>' + esc(subRes.receiptId) + '</bdi>';
     } catch (err) {
-      formErr.textContent = err && err.message ? err.message : String(err);
+      formErr.innerHTML = '<bdi>' + esc(err && err.message ? err.message : String(err)) + '</bdi>';
       formErr.style.display = 'block';
       SUBMITTING = false; submitBtn.disabled = false; submitBtn.textContent = s.submitButtonText || (isRtl?'إرسال الإجابة':'Submit');
     }
@@ -610,7 +642,7 @@ function renderFormStudio(app, s, isPreview, formId) {
 function renderFileList(qid, isRtl, formId, isPreview){
   const listEl = document.getElementById('flist_'+qid); if (!listEl) return;
   const files = PENDING_FILES[qid] || [];
-  listEl.innerHTML = files.map((f,i)=>'<div class="file-chip"><span>'+esc(f.name)+' ('+(f.size/1024).toFixed(0)+' KB)</span><button type="button" class="file-rm" data-qid="'+qid+'" data-idx="'+i+'" aria-label="Remove">✕</button></div>').join('');
+  listEl.innerHTML = files.map((f,i)=>'<div class="file-chip"><span><bdi>'+esc(f.name)+'</bdi> ('+(f.size/1024).toFixed(0)+' KB)</span><button type="button" class="file-rm" data-qid="'+qid+'" data-idx="'+i+'" aria-label="Remove">✕</button></div>').join('');
   listEl.querySelectorAll('.file-rm').forEach(b=>b.addEventListener('click',()=>{
     const idx = Number(b.dataset.idx);
     const removed = PENDING_FILES[qid].splice(idx, 1)[0];

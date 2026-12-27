@@ -81,7 +81,16 @@ class AppsScriptClient {
         when (val res = executePost((check as UrlSecurity.UrlValidation.Valid).normalizedUrl, payload)) {
             is BackendResult.Err -> res
             is BackendResult.Ok -> {
-                val msg = res.data.optString("message", "الاتصال ناجح بخلفية FormStudio!")
+                val expectedVersion = com.example.data.renderer.FormHtmlRenderer.ENGINE_VERSION
+                val remoteVersion = res.data.optString("engineVersion", "").trim()
+                val msg = when {
+                    remoteVersion.isBlank() ->
+                        "تم الاتصال، لكن الكود المنشور قديم ولا يُرجع ENGINE_VERSION. حدّث Code.gs وIndex.html إلى v$expectedVersion وانشر إصدارًا جديدًا (New version)."
+                    remoteVersion != expectedVersion ->
+                        "تم الاتصال، لكن الكود المنشور إصداره v$remoteVersion بينما التطبيق يتوقع v$expectedVersion. يُنصح بتحديث Code.gs وIndex.html ونشر إصدار جديد."
+                    else ->
+                        "تم الاتصال بنجاح! إصدار الخلفية متطابق (Engine v$remoteVersion)."
+                }
                 BackendResult.Ok(msg)
             }
         }
@@ -320,14 +329,41 @@ class AppsScriptClient {
                 }
                 val json = JSONObject(raw)
                 if (!json.optBoolean("ok", false)) {
-                    val err = json.optString("error", "تعذر إتمام العملية على الخلفية.")
+                    val rawErr = json.optString("error", "")
                     val code = json.optString("code", "SERVER_ERROR")
-                    return BackendResult.Err(err, code)
+                    return BackendResult.Err(localizeServerError(code, rawErr), code)
                 }
                 BackendResult.Ok(json)
             }
         } catch (e: Exception) {
             BackendResult.Err("فشل الاتصال بالخلفية: ${e.localizedMessage ?: "خطأ غير متوقع"}", "NETWORK_ERROR")
+        }
+    }
+
+    private fun localizeServerError(code: String, rawMessage: String): String {
+        val localized = when (code) {
+            "FORBIDDEN" -> "غير مصرح بتنفيذ هذا الإجراء إلا من مالك المشروع."
+            "AUTH_FAILED" -> "رمز الإدارة ADMIN_TOKEN غير صحيح أو غير مهيّأ في Script Properties."
+            "AUTH_MISSING" -> "يرجى إدخال رمز الإدارة ADMIN_TOKEN."
+            "INVALID_FORM_ID" -> "معرف النموذج غير صالح."
+            "FORM_NOT_FOUND" -> "النموذج غير موجود على الخلفية."
+            "FORM_PAUSED" -> "النموذج متوقف مؤقتًا ولا يستقبل ردودًا."
+            "SCHEMA_MISSING" -> "ملف تعريف النموذج (schema.json) مفقود."
+            "INVALID_STATUS" -> "حالة النموذج غير صالحة."
+            "INVALID_VERSION" -> "رقم الإصدار المستهدف غير صالح."
+            "REVISION_NOT_FOUND" -> "لا توجد نسخة سابقة بهذا الرقم للاسترجاع."
+            "PUBLISH_ROLLED_BACK" -> "فشل النشر وتم التراجع عن الموارد الجزئية."
+            "RATE_LIMITED" -> "تم تجاوز حد الطلبات مؤقتًا، يرجى المحاولة بعد دقيقة."
+            "QUOTA_EXCEEDED" -> "تم الوصول مؤقتًا لحصة Google Apps Script اليومية."
+            "UNSUPPORTED_ACTION" -> "الإجراء غير مدعوم في نسخة Code.gs المنشورة."
+            else -> ""
+        }
+        return when {
+            localized.isNotBlank() && rawMessage.isNotBlank() && code == "PUBLISH_ROLLED_BACK" ->
+                "$localized ($rawMessage)"
+            localized.isNotBlank() -> localized
+            rawMessage.isNotBlank() -> rawMessage
+            else -> "تعذر إتمام العملية على الخلفية."
         }
     }
 }

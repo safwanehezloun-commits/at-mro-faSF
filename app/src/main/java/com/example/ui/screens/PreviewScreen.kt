@@ -77,9 +77,11 @@ fun PreviewScreen(
         contract = ActivityResultContracts.CreateDocument("text/html")
     ) { uri ->
         if (uri != null) {
-            val html = FormHtmlRenderer.renderPreviewHtml(schema, isPreviewMode = true)
+            val html = com.example.core.util.ExportSanitizer.clean(FormHtmlRenderer.renderPreviewHtml(schema, isPreviewMode = true))
             runCatching {
-                context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(html) }
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(html.toByteArray(Charsets.UTF_8))
+                }
             }.onSuccess {
                 Toast.makeText(context, "تم حفظ ملف HTML بنجاح — افتحه في Chrome للمعاينة الكاملة", Toast.LENGTH_LONG).show()
             }.onFailure {
@@ -237,7 +239,7 @@ fun PreviewScreen(
                         Spacer(Modifier.width(4.dp))
                         Text("حفظ")
                     }
-                    TextButton(onClick = { ShareUtils.shareText(context, "${schema.title}.html", generatedHtml) }) {
+                    TextButton(onClick = { ShareUtils.shareFile(context, "${safeFileBase}_preview.html", generatedHtml, "text/html") }) {
                         Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("مشاركة")

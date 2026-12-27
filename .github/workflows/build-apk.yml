@@ -117,6 +117,13 @@ jobs:
           echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "Detected FormStudio v${VERSION_NAME} (versionCode ${VERSION_CODE})"
 
+      - name: Validate backend export files (R4 gate)
+        shell: bash
+        run: |
+          node --version
+          node check.mjs backend/
+          node check.mjs app/src/main/assets/backend/
+
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
