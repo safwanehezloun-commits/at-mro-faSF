@@ -3,32 +3,43 @@ package com.example.data.remote
 import com.example.data.renderer.FormHtmlRenderer
 
 /**
- * Production-ready Google Apps Script backend kit — Stable v1.0 (Engine v2.0.0)
- * Fixes all audit P0/P1 findings:
- *  - Unified `indexHtml` generated directly from [FormHtmlRenderer.buildAppsScriptIndexHtml] (zero drift!)
- *  - Fixed P0 upload_status column index bug (`existingRows[i][7]`, not `[8]`)
- *  - Full option allowlist validation for MULTIPLE_CHOICE, DROPDOWN, CHECKBOXES + DATE_TIME + integer NUMBER
- *  - Rejects unexpected extra answer keys not present in schema
- *  - Per-submission total upload bytes cap (25 MB) + magic-byte MIME verification
- *  - Idempotent daily time-based trigger for `cleanupPendingUploads()` in `setupProject()`
- *  - Paginated `responses` array + `uploads` array + `lastCleanupAt` returned from `stats`
+ * Production-grade Google Apps Script backend kit — Ultimate Stable Release (Engine v3.0.0)
+ * Implements P0/P1 backend hardening requirements:
+ *  - Unified `indexHtml` generated directly from [FormHtmlRenderer.buildAppsScriptIndexHtml] (zero drift)
+ *  - Durable `Idempotency` sheet tab keyed by `formId:submissionId` (survives CacheService eviction)
+ *  - Minimal LockService critical sections (never held across Drive Blob decode/upload)
+ *  - Atomic upload reservation lifecycle: `RESERVED -> PENDING -> LINKED` (`DELETED` / `EXPIRED` on failure/timeout)
+ *  - Opaque `upload_token` verification binding every uploaded file to `formId + submissionId + questionId`
+ *  - Multi-key rate limiting (per-session/submission + per-form cap)
+ *  - Double-extension filename guard + magic-byte MIME verification (no claim of antivirus scanning)
+ *  - Real calendar date validation (`isValidCalendarDate_`) rejecting dates like 2026-02-30 or 2026-19-45
+ *  - Separate `answersOther` validation & storage decoupled from `selectedOptionIds`
+ *  - Immutable `revisions/v{N}.json` snapshots with `rollback` admin action
+ *  - Idempotent daily `cleanupPendingUploads()` trigger & `\uFEFF` UTF-8 CSV with formula-injection protection
  */
 object AppsScriptTemplates {
 
     val codeGs: String = """
 /**
- * FormStudio Backend (Code.gs) — Stable v1.0 (Engine v${FormHtmlRenderer.ENGINE_VERSION})
- * Script Properties required:
+ * FormStudio Backend (Code.gs) — Ultimate Stable Release (Engine v${FormHtmlRenderer.ENGINE_VERSION})
+ * Required Script Properties:
  *   ROOT_FOLDER_ID    -> Google Drive folder ID for FormStudio
  *   REGISTRY_SHEET_ID -> Metadata-only Registry spreadsheet ID
- *   ADMIN_TOKEN       -> Strong random secret matching the Android app Settings
+ *   ADMIN_TOKEN       -> Strong random secret matching Android app Settings
+ *
+ * Security Disclosure:
+ *   Magic-byte MIME inspection and double-extension checks reduce spoofing risk,
+ *   but Google Apps Script cannot run full antivirus/malware scanning.
  */
 
 const ENGINE_VERSION = '${FormHtmlRenderer.ENGINE_VERSION}';
+const MANIFEST_VERSION = ${FormHtmlRenderer.MANIFEST_VERSION};
 const ALLOWED_STATUSES = ['DRAFT', 'PUBLISHED', 'PAUSED'];
-const BLOCKED_EXTS = ['EXE','APK','SH','JS','BAT','CMD','MSI','PS1','DLL','JAR'];
-const MAX_UPLOAD_RATE_PER_MIN = 20;
+const BLOCKED_EXTS = ['EXE','APK','SH','JS','BAT','CMD','MSI','PS1','DLL','JAR','VBS','HTA','PHP','PY','SCR','COM'];
+const MAX_UPLOAD_RATE_PER_SESSION_MIN = 12;
+const MAX_UPLOAD_RATE_PER_FORM_MIN = 80;
 const MAX_TOTAL_UPLOAD_BYTES_PER_SUBMISSION = 25 * 1024 * 1024;
+const MAX_OTHER_TEXT_LEN = 200;
 
 function setupProject() {
   const props = PropertiesService.getScriptProperties();
@@ -40,7 +51,7 @@ function setupProject() {
     const ss = SpreadsheetApp.create('FormStudio_Registry');
     const sh = ss.getActiveSheet();
     sh.setName('Registry');
-    sh.appendRow(['form_id','title','status','folder_id','sheet_id','schema_version','created_at','updated_at']);
+    sh.appendRow(['form_id','title','status','folder_id','sheet_id','schema_version','created_at','updated_at','engine_version']);
     props.setProperty('REGISTRY_SHEET_ID', ss.getId());
     const root = DriveApp.getFolderById(props.getProperty('ROOT_FOLDER_ID'));
     DriveApp.getFileById(ss.getId()).moveTo(root);
@@ -49,7 +60,7 @@ function setupProject() {
   if (!props.getProperty('ADMIN_TOKEN')) {
     Logger.log('ACTION REQUIRED: Set ADMIN_TOKEN manually in Project Settings -> Script Properties.');
   }
-  Logger.log('Setup complete. ENGINE_VERSION=' + ENGINE_VERSION + ' ROOT_FOLDER_ID=' + props.getProperty('ROOT_FOLDER_ID'));
+  Logger.log('Setup complete. ENGINE_VERSION=' + ENGINE_VERSION + ' MANIFEST_VERSION=' + MANIFEST_VERSION);
 }
 
 function ensureCleanupTrigger_() {
@@ -64,11 +75,14 @@ function ensureCleanupTrigger_() {
 function doGet(e) {
   const formId = (e && e.parameter && e.parameter.f) ? String(e.parameter.f).trim() : '';
   if (!formId) {
-    return HtmlService.createHtmlOutput('<div style="font-family:system-ui;padding:32px;text-align:center"><h2>FormStudio Web Engine v' + ENGINE_VERSION + '</h2><p>Append <code>?f=FORM_ID</code> to open a published form.</p></div>')
-      .setTitle('FormStudio');
+    return HtmlService.createHtmlOutput(
+      '<div style="font-family:system-ui;padding:32px;text-align:center">' +
+      '<h2>FormStudio Web Engine v' + ENGINE_VERSION + ' (Manifest v' + MANIFEST_VERSION + ')</h2>' +
+      '<p>Append <code>?f=FORM_ID</code> to open a published form.</p></div>'
+    ).setTitle('FormStudio');
   }
   const tpl = HtmlService.createTemplateFromFile('Index');
-  tpl.formId = formId.replace(/[^a-zA-Z0-9_-]/g, '');
+  tpl.formId = cleanId_(formId);
   return tpl.evaluate()
     .setTitle('FormStudio Form')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
@@ -84,12 +98,17 @@ function doPost(e) {
       case 'ping':
         const props = PropertiesService.getScriptProperties();
         return jsonOk_({
-          message: 'Connected to FormStudio Stable v1.0 (Engine v' + ENGINE_VERSION + ').',
+          message: 'Connected to FormStudio Engine v' + ENGINE_VERSION + ' (Manifest v' + MANIFEST_VERSION + ').',
           engineVersion: ENGINE_VERSION,
+          manifestVersion: MANIFEST_VERSION,
           lastCleanupAt: props.getProperty('LAST_CLEANUP_AT') || null
         });
       case 'publish':
         return jsonOk_(publishForm_(body));
+      case 'rollback':
+        return jsonOk_(rollbackRevision_(body.formId, Number(body.targetVersion || 0)));
+      case 'listRevisions':
+        return jsonOk_(listRevisions_(body.formId));
       case 'setStatus':
         return jsonOk_(setFormStatus_(body.formId, body.status));
       case 'stats':
@@ -100,7 +119,7 @@ function doPost(e) {
         return jsonErr_('Unsupported action: ' + action, 'UNSUPPORTED_ACTION');
     }
   } catch (err) {
-    return jsonErr_(err && err.message ? err.message : 'Internal server error', err && err.code ? err.code : 'SERVER_ERROR');
+    return mapErrorResponse_(err);
   }
 }
 
@@ -111,132 +130,165 @@ function getPublishedForm(formId) {
   if (rec.status !== 'PUBLISHED') return { ok: false, error: 'هذا النموذج متوقف مؤقتًا ولا يستقبل ردودًا.', code: 'FORM_PAUSED' };
   const schema = loadSchema_(rec.folderId);
   if (!schema) return { ok: false, error: 'ملف تعريف النموذج مفقود.', code: 'SCHEMA_MISSING' };
-  return { ok: true, schema: schema, engineVersion: ENGINE_VERSION };
+  return { ok: true, schema: schema, engineVersion: ENGINE_VERSION, manifestVersion: MANIFEST_VERSION };
 }
 
 function uploadAllowedFile(payload) {
-  const formId = cleanId_(payload && payload.formId);
-  const submissionId = cleanId_(payload && payload.submissionId);
-  const questionId = cleanId_(payload && payload.questionId);
-  if (!formId || !submissionId || !questionId) {
-    return { ok: false, error: 'معرفات الرفع غير مكتملة.', code: 'INVALID_UPLOAD_IDS' };
-  }
-
-  checkRateLimit_('up_' + formId, MAX_UPLOAD_RATE_PER_MIN);
-
-  const rec = findRegistryRow_(formId);
-  if (!rec || rec.status !== 'PUBLISHED') {
-    return { ok: false, error: 'النموذج لا يستقبل ملفات حاليًا.', code: 'FORM_PAUSED' };
-  }
-  const schema = loadSchema_(rec.folderId);
-  if (!schema) return { ok: false, error: 'تعذر قراءة مخطط النموذج.', code: 'SCHEMA_MISSING' };
-
-  const question = (schema.questions || []).find(function(q){ return q.id === questionId && q.type === 'FILE_UPLOAD'; });
-  if (!question) {
-    return { ok: false, error: 'حقل رفع الملفات غير موجود في النموذج.', code: 'INVALID_QUESTION' };
-  }
-
-  const policy = question.filePolicy || {};
-  const maxFiles = Math.min(Math.max(Number(policy.maxFiles || 3), 1), 10);
-  const maxMb = Math.min(Math.max(Number(policy.maxFileSizeMb || 10), 1), 25);
-  const maxBytes = maxMb * 1024 * 1024;
-  const allowedExts = (policy.allowedExtensions || ['PDF','DOCX','XLSX','PPTX','JPG','PNG','TXT','CSV'])
-    .map(function(x){ return String(x).toUpperCase().trim(); })
-    .filter(function(x){ return x && BLOCKED_EXTS.indexOf(x) === -1; });
-
-  const safeName = String(payload.filename || 'file').replace(/[^a-zA-Z0-9._-\u0600-\u06FF]/g, '_').slice(0, 120);
-  const ext = (safeName.split('.').pop() || '').toUpperCase();
-  if (BLOCKED_EXTS.indexOf(ext) !== -1 || allowedExts.indexOf(ext) === -1) {
-    return { ok: false, error: 'نوع الملف غير مسموح به: ' + ext, code: 'DISALLOWED_EXTENSION' };
-  }
-
-  const rawBase64 = String(payload.base64 || '');
-  const estimatedBytes = Math.ceil((rawBase64.length * 3) / 4);
-  if (!rawBase64 || estimatedBytes > maxBytes) {
-    return { ok: false, error: 'حجم الملف يتجاوز الحد المسموح (' + maxMb + ' MB).', code: 'FILE_TOO_LARGE' };
-  }
-
-  const ss = SpreadsheetApp.openById(rec.sheetId);
-  const uSheet = ss.getSheetByName('Uploads');
-  const existingRows = uSheet.getDataRange().getValues();
-  let countForField = 0;
-  let totalBytesForSub = 0;
-  for (let i = 1; i < existingRows.length; i++) {
-    const rowStatus = String(existingRows[i][7] || '').toUpperCase();
-    const isActive = rowStatus !== 'DELETED' && rowStatus !== 'EXPIRED';
-    if (String(existingRows[i][1]) === submissionId && isActive) {
-      totalBytesForSub += Number(existingRows[i][5] || 0);
-      if (String(existingRows[i][2]) === questionId) {
-        countForField++;
-      }
+  try {
+    const formId = cleanId_(payload && payload.formId);
+    const submissionId = cleanId_(payload && payload.submissionId);
+    const questionId = cleanId_(payload && payload.questionId);
+    if (!formId || !submissionId || !questionId) {
+      return { ok: false, error: 'معرفات الرفع غير مكتملة.', code: 'INVALID_UPLOAD_IDS' };
     }
-  }
-  if (countForField >= maxFiles) {
-    return { ok: false, error: 'تم تجاوز الحد الأقصى لعدد الملفات (' + maxFiles + ').', code: 'MAX_FILES_EXCEEDED' };
-  }
-  if (totalBytesForSub + estimatedBytes > MAX_TOTAL_UPLOAD_BYTES_PER_SUBMISSION) {
-    return { ok: false, error: 'تجاوز إجمالي حجم الملفات في هذا الإرسال الحد الآمن (25 MB).', code: 'SUBMISSION_QUOTA_EXCEEDED' };
-  }
 
-  const bytes = Utilities.base64Decode(rawBase64);
-  if (bytes.length > maxBytes) {
-    return { ok: false, error: 'حجم الملف الفعلي يتجاوز الحد المسموح.', code: 'FILE_TOO_LARGE' };
+    // Multi-key rate limit: isolate individual abusive sessions from the whole form.
+    checkRateLimit_('up_s_' + formId + '_' + submissionId.slice(0, 18), MAX_UPLOAD_RATE_PER_SESSION_MIN);
+    checkRateLimit_('up_f_' + formId, MAX_UPLOAD_RATE_PER_FORM_MIN);
+
+    const rec = findRegistryRow_(formId);
+    if (!rec || rec.status !== 'PUBLISHED') {
+      return { ok: false, error: 'النموذج لا يستقبل ملفات حاليًا.', code: 'FORM_PAUSED' };
+    }
+    const schema = loadSchema_(rec.folderId);
+    if (!schema) return { ok: false, error: 'تعذر قراءة مخطط النموذج.', code: 'SCHEMA_MISSING' };
+
+    const question = (schema.questions || []).find(function(q){ return q.id === questionId && q.type === 'FILE_UPLOAD'; });
+    if (!question) {
+      return { ok: false, error: 'حقل رفع الملفات غير موجود في النموذج.', code: 'INVALID_QUESTION' };
+    }
+
+    const policy = question.filePolicy || {};
+    const maxFiles = Math.min(Math.max(Number(policy.maxFiles || 3), 1), 10);
+    const maxMb = Math.min(Math.max(Number(policy.maxFileSizeMb || 10), 1), 25);
+    const maxBytes = maxMb * 1024 * 1024;
+    const allowedExts = (policy.allowedExtensions || ['PDF','DOCX','XLSX','PPTX','JPG','PNG','TXT','CSV'])
+      .map(function(x){ return String(x).toUpperCase().trim(); })
+      .filter(function(x){ return x && BLOCKED_EXTS.indexOf(x) === -1; });
+
+    const rawName = String(payload.filename || 'file').replace(/[^a-zA-Z0-9._-\u0600-\u06FF]/g, '_').slice(0, 120);
+    if (hasDoubleBlockedExtension_(rawName)) {
+      return { ok: false, error: 'اسم الملف يحتوي على امتداد مزدوج محظور لأسباب أمنية.', code: 'DOUBLE_EXTENSION_BLOCKED' };
+    }
+    const ext = (rawName.split('.').pop() || '').toUpperCase();
+    if (!ext || BLOCKED_EXTS.indexOf(ext) !== -1 || allowedExts.indexOf(ext) === -1) {
+      return { ok: false, error: 'نوع الملف غير مسموح به: ' + ext, code: 'DISALLOWED_EXTENSION' };
+    }
+
+    const rawBase64 = String(payload.base64 || '');
+    const estimatedBytes = Math.ceil((rawBase64.length * 3) / 4);
+    if (!rawBase64 || estimatedBytes > maxBytes) {
+      return { ok: false, error: 'حجم الملف يتجاوز الحد المسموح (' + maxMb + ' MB).', code: 'FILE_TOO_LARGE' };
+    }
+
+    // Decode and verify magic bytes OUTSIDE the lock to minimize lock contention.
+    const bytes = Utilities.base64Decode(rawBase64);
+    if (bytes.length > maxBytes) {
+      return { ok: false, error: 'حجم الملف الفعلي يتجاوز الحد المسموح.', code: 'FILE_TOO_LARGE' };
+    }
+    const verifiedMime = verifyMagicMime_(bytes, ext);
+    if (!verifiedMime) {
+      return { ok: false, error: 'محتوى الملف لا يطابق الامتداد المعلن (' + ext + ').', code: 'MIME_MISMATCH' };
+    }
+
+    const ss = SpreadsheetApp.openById(rec.sheetId);
+    const uSheet = ensureUploadsSheet_(ss);
+    const opaqueToken = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8);
+    const reservationId = 'res_' + Utilities.getUuid().slice(0, 12);
+    let reservationRow = -1;
+
+    // Short critical section: atomically check quota and write RESERVED row.
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(6000)) {
+      return { ok: false, error: 'الخادم مشغول مؤقتًا، أعد المحاولة خلال ثوانٍ.', code: 'RATE_LIMITED' };
+    }
+    try {
+      const existingRows = uSheet.getDataRange().getValues();
+      let countForField = 0;
+      let totalBytesForSub = 0;
+      for (let i = 1; i < existingRows.length; i++) {
+        // upload_status is column 8 (0-based index 7)
+        const rowStatus = String(existingRows[i][7] || '').toUpperCase();
+        const isActive = rowStatus !== 'DELETED' && rowStatus !== 'EXPIRED';
+        if (String(existingRows[i][1]) === submissionId && isActive) {
+          totalBytesForSub += Number(existingRows[i][5] || 0);
+          if (String(existingRows[i][2]) === questionId) {
+            countForField++;
+          }
+        }
+      }
+      if (countForField >= maxFiles) {
+        return { ok: false, error: 'تم تجاوز الحد الأقصى لعدد الملفات (' + maxFiles + ').', code: 'MAX_FILES_EXCEEDED' };
+      }
+      if (totalBytesForSub + bytes.length > MAX_TOTAL_UPLOAD_BYTES_PER_SUBMISSION) {
+        return { ok: false, error: 'تجاوز إجمالي حجم الملفات في هذا الإرسال الحد الآمن (25 MB).', code: 'SUBMISSION_QUOTA_EXCEEDED' };
+      }
+      uSheet.appendRow([
+        reservationId,
+        submissionId,
+        questionId,
+        sanitizeCell_(rawName),
+        verifiedMime,
+        bytes.length,
+        '',
+        'RESERVED',
+        new Date().toISOString(),
+        opaqueToken
+      ]);
+      reservationRow = uSheet.getLastRow();
+    } finally {
+      lock.releaseLock();
+    }
+
+    // Drive write happens OUTSIDE ScriptLock; compensate to DELETED on any failure.
+    try {
+      const formFolder = DriveApp.getFolderById(rec.folderId);
+      const uploadsRoot = getOrCreateSubfolder_(formFolder, 'uploads');
+      const subFolder = getOrCreateSubfolder_(uploadsRoot, submissionId);
+      const blob = Utilities.newBlob(bytes, verifiedMime, rawName);
+      const saved = subFolder.createFile(blob);
+
+      uSheet.getRange(reservationRow, 1).setValue(saved.getId());
+      uSheet.getRange(reservationRow, 7).setValue(saved.getUrl());
+      uSheet.getRange(reservationRow, 8).setValue('PENDING');
+
+      return {
+        ok: true,
+        file_id: saved.getId(),
+        upload_token: opaqueToken,
+        question_id: questionId,
+        filename: rawName,
+        size_bytes: bytes.length,
+        mime_type: verifiedMime
+      };
+    } catch (driveErr) {
+      try { uSheet.getRange(reservationRow, 8).setValue('DELETED'); } catch (e) {}
+      return { ok: false, error: 'فشل حفظ الملف في Drive وتم تحرير الحصة.', code: 'UPLOAD_DRIVE_FAILED' };
+    }
+  } catch (err) {
+    return mapErrorPayload_(err);
   }
-
-  const verifiedMime = verifyMagicMime_(bytes, ext);
-  if (!verifiedMime) {
-    return { ok: false, error: 'محتوى الملف لا يطابق الامتداد المعلن (' + ext + ').', code: 'MIME_MISMATCH' };
-  }
-
-  const formFolder = DriveApp.getFolderById(rec.folderId);
-  const uploadsRoot = getOrCreateSubfolder_(formFolder, 'uploads');
-  const subFolder = getOrCreateSubfolder_(uploadsRoot, submissionId);
-  const blob = Utilities.newBlob(bytes, verifiedMime, safeName);
-  const saved = subFolder.createFile(blob);
-
-  uSheet.appendRow([
-    saved.getId(),
-    submissionId,
-    questionId,
-    sanitizeCell_(safeName),
-    verifiedMime,
-    bytes.length,
-    saved.getUrl(),
-    'PENDING',
-    new Date().toISOString()
-  ]);
-
-  return {
-    ok: true,
-    file_id: saved.getId(),
-    question_id: questionId,
-    filename: safeName,
-    size_bytes: bytes.length,
-    mime_type: verifiedMime
-  };
 }
 
 function submitResponse(payload) {
-  if (!payload || payload.honeypot) {
-    return { ok: false, error: 'تم رفض الطلب.', code: 'SPAM_REJECTED' };
-  }
-  const formId = cleanId_(payload.formId);
-  const submissionId = cleanId_(payload.submissionId || Utilities.getUuid());
-  if (!formId || !submissionId) {
-    return { ok: false, error: 'معرف النموذج أو الإرسال غير صالح.', code: 'INVALID_REQUEST' };
-  }
-
-  const cache = CacheService.getScriptCache();
-  const dedupeKey = 'sub_' + formId + '_' + submissionId;
-  if (cache.get(dedupeKey)) {
-    return { ok: true, receiptId: submissionId, duplicate: true };
-  }
-
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(8000)) {
-    return { ok: false, error: 'الخادم مشغول حاليًا، يرجى إعادة المحاولة خلال ثوانٍ.', code: 'RATE_LIMITED' };
-  }
   try {
+    if (!payload || payload.honeypot) {
+      return { ok: false, error: 'تم رفض الطلب.', code: 'SPAM_REJECTED' };
+    }
+    const formId = cleanId_(payload.formId);
+    const submissionId = cleanId_(payload.submissionId || Utilities.getUuid());
+    if (!formId || !submissionId) {
+      return { ok: false, error: 'معرف النموذج أو الإرسال غير صالح.', code: 'INVALID_REQUEST' };
+    }
+
+    const cache = CacheService.getScriptCache();
+    const compositeKey = formId + ':' + submissionId;
+    const dedupeKey = 'sub_' + compositeKey;
+    const cachedReceipt = cache.get(dedupeKey);
+    if (cachedReceipt) {
+      return { ok: true, receiptId: cachedReceipt, duplicate: true };
+    }
+
     const rec = findRegistryRow_(formId);
     if (!rec || rec.status !== 'PUBLISHED') {
       return { ok: false, error: 'النموذج غير متاح لاستقبال الردود.', code: 'FORM_PAUSED' };
@@ -247,55 +299,72 @@ function submitResponse(payload) {
     }
 
     const ss = SpreadsheetApp.openById(rec.sheetId);
+    const idempSheet = ensureIdempotencySheet_(ss);
     const respSheet = ss.getSheetByName('Responses');
-
-    const lastRow = respSheet.getLastRow();
-    if (lastRow > 1) {
-      const startRow = Math.max(2, lastRow - 200);
-      const recentIds = respSheet.getRange(startRow, 1, lastRow - startRow + 1, 1).getValues().flat().map(String);
-      if (recentIds.indexOf(submissionId) !== -1) {
-        cache.put(dedupeKey, '1', 21600);
-        return { ok: true, receiptId: submissionId, duplicate: true };
-      }
-    }
+    const uSheet = ensureUploadsSheet_(ss);
 
     const answers = payload.answers || {};
-    const uploadIds = Array.isArray(payload.uploadIds) ? payload.uploadIds.map(String) : [];
-    const validationError = validateAnswersAgainstSchema_(schema, answers, uploadIds, ss, submissionId);
-    if (validationError) {
-      return { ok: false, error: validationError, code: 'VALIDATION_FAILED' };
+    const answersOther = payload.answersOther || {};
+    const uploadTokens = Array.isArray(payload.uploadTokens) ? payload.uploadTokens : [];
+
+    // Short critical section covering durable idempotency check, upload token verify, and append.
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(8000)) {
+      return { ok: false, error: 'الخادم مشغول حاليًا، يرجى إعادة المحاولة خلال ثوانٍ.', code: 'RATE_LIMITED' };
     }
+    try {
+      const existingReceipt = findIdempotencyReceipt_(idempSheet, compositeKey);
+      if (existingReceipt) {
+        cache.put(dedupeKey, existingReceipt, 21600);
+        return { ok: true, receiptId: existingReceipt, duplicate: true };
+      }
 
-    const safeAnswers = {};
-    Object.keys(answers).forEach(function(k){
-      const val = answers[k];
-      if (Array.isArray(val)) safeAnswers[k] = val.map(function(v){ return sanitizeCell_(String(v)); });
-      else safeAnswers[k] = sanitizeCell_(String(val));
-    });
+      const validationError = validateAnswersAgainstSchema_(schema, answers, answersOther, uploadTokens, uSheet, submissionId);
+      if (validationError) {
+        return { ok: false, error: validationError, code: 'VALIDATION_FAILED' };
+      }
 
-    const idempHash = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, formId + ':' + submissionId)
-      .slice(0, 8).map(function(b){ return ('0' + (b & 0xFF).toString(16)).slice(-2); }).join('');
+      const safeAnswers = {};
+      Object.keys(answers).forEach(function(k){
+        const val = answers[k];
+        if (Array.isArray(val)) safeAnswers[k] = val.map(function(v){ return sanitizeCell_(String(v)); });
+        else safeAnswers[k] = sanitizeCell_(String(val));
+      });
+      const safeOther = {};
+      Object.keys(answersOther).forEach(function(k){
+        safeOther[k] = sanitizeCell_(String(answersOther[k] || '').trim().slice(0, MAX_OTHER_TEXT_LEN));
+      });
 
-    respSheet.appendRow([
-      submissionId,
-      new Date().toISOString(),
-      formId,
-      rec.schemaVersion,
-      '',
-      JSON.stringify(safeAnswers),
-      uploadIds.length,
-      'accepted',
-      idempHash
-    ]);
+      const idempHash = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, compositeKey)
+        .slice(0, 8).map(function(b){ return ('0' + (b & 0xFF).toString(16)).slice(-2); }).join('');
+      const nowIso = new Date().toISOString();
 
-    if (uploadIds.length > 0) {
-      markUploadsLinked_(ss.getSheetByName('Uploads'), submissionId, uploadIds);
+      respSheet.appendRow([
+        submissionId,
+        nowIso,
+        formId,
+        rec.schemaVersion,
+        '',
+        JSON.stringify(safeAnswers),
+        uploadTokens.length,
+        'accepted',
+        idempHash,
+        Object.keys(safeOther).length > 0 ? JSON.stringify(safeOther) : ''
+      ]);
+
+      idempSheet.appendRow([compositeKey, submissionId, 'accepted', nowIso]);
+
+      if (uploadTokens.length > 0) {
+        markUploadsLinked_(uSheet, submissionId, uploadTokens);
+      }
+
+      cache.put(dedupeKey, submissionId, 21600);
+      return { ok: true, receiptId: submissionId };
+    } finally {
+      lock.releaseLock();
     }
-
-    cache.put(dedupeKey, '1', 21600);
-    return { ok: true, receiptId: submissionId };
-  } finally {
-    lock.releaseLock();
+  } catch (err) {
+    return mapErrorPayload_(err);
   }
 }
 
@@ -304,6 +373,7 @@ function cleanupPendingUploads() {
   const regSheet = SpreadsheetApp.openById(props.getProperty('REGISTRY_SHEET_ID')).getSheetByName('Registry');
   const rows = regSheet.getDataRange().getValues();
   const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+  const reservedCutoffMs = Date.now() - 30 * 60 * 1000;
   let cleanedCount = 0;
   for (let i = 1; i < rows.length; i++) {
     const sheetId = String(rows[i][4] || '');
@@ -314,13 +384,15 @@ function cleanupPendingUploads() {
       if (!uSheet) continue;
       const uRows = uSheet.getDataRange().getValues();
       for (let r = 1; r < uRows.length; r++) {
-        if (String(uRows[r][7]) === 'PENDING') {
-          const ts = Date.parse(String(uRows[r][8] || ''));
-          if (!isNaN(ts) && ts < cutoffMs) {
-            try { DriveApp.getFileById(String(uRows[r][0])).setTrashed(true); } catch (e) {}
-            uSheet.getRange(r + 1, 8).setValue('EXPIRED');
-            cleanedCount++;
-          }
+        const st = String(uRows[r][7] || '').toUpperCase();
+        const ts = Date.parse(String(uRows[r][8] || ''));
+        if (st === 'PENDING' && !isNaN(ts) && ts < cutoffMs) {
+          try { DriveApp.getFileById(String(uRows[r][0])).setTrashed(true); } catch (e) {}
+          uSheet.getRange(r + 1, 8).setValue('EXPIRED');
+          cleanedCount++;
+        } else if (st === 'RESERVED' && !isNaN(ts) && ts < reservedCutoffMs) {
+          uSheet.getRange(r + 1, 8).setValue('DELETED');
+          cleanedCount++;
         }
       }
     } catch (e) {}
@@ -334,6 +406,7 @@ function publishForm_(body) {
   if (!formId) throw { message: 'Missing formId', code: 'INVALID_FORM_ID' };
   const schema = body.schema || {};
   schema.engineVersion = ENGINE_VERSION;
+  schema.manifestVersion = MANIFEST_VERSION;
   const title = String(body.title || schema.title || 'Untitled Form').slice(0, 180);
   const props = PropertiesService.getScriptProperties();
   const root = DriveApp.getFolderById(props.getProperty('ROOT_FOLDER_ID'));
@@ -346,26 +419,36 @@ function publishForm_(body) {
       createdNew = true;
       folder = formsRoot.createFolder(formId);
       getOrCreateSubfolder_(folder, 'uploads');
+      getOrCreateSubfolder_(folder, 'revisions');
       ss = SpreadsheetApp.create('FormStudio_' + title.slice(0, 40));
       const rSheet = ss.getActiveSheet();
       rSheet.setName('Responses');
-      rSheet.appendRow(['submission_id','submitted_at','form_id','schema_version','respondent_ref','answers_json','upload_count','status','idempotency_key_hash']);
-      const uSheet = ss.insertSheet('Uploads');
-      uSheet.appendRow(['file_id','submission_id','question_id','filename','mime_type','size_bytes','drive_url','upload_status','uploaded_at']);
+      rSheet.appendRow(['submission_id','submitted_at','form_id','schema_version','respondent_ref','answers_json','upload_count','status','idempotency_key_hash','answers_other_json']);
+      ensureUploadsSheet_(ss);
+      ensureIdempotencySheet_(ss);
       DriveApp.getFileById(ss.getId()).moveTo(folder);
       const reg = SpreadsheetApp.openById(props.getProperty('REGISTRY_SHEET_ID')).getSheetByName('Registry');
       const nowIso = new Date().toISOString();
-      reg.appendRow([formId, sanitizeCell_(title), 'PUBLISHED', folder.getId(), ss.getId(), version, nowIso, nowIso]);
+      reg.appendRow([formId, sanitizeCell_(title), 'PUBLISHED', folder.getId(), ss.getId(), version, nowIso, nowIso, ENGINE_VERSION]);
     } else {
       folder = DriveApp.getFolderById(rec.folderId);
       ss = SpreadsheetApp.openById(rec.sheetId);
+      ensureUploadsSheet_(ss);
+      ensureIdempotencySheet_(ss);
       version = Number(rec.schemaVersion || 1) + 1;
       updateRegistryRow_(rec.rowIndex, title, 'PUBLISHED', version);
     }
 
+    // Write immutable revision snapshot BEFORE updating live schema.json
+    const revisionsDir = getOrCreateSubfolder_(folder, 'revisions');
+    schema.publishedRevision = version;
+    schema.publishedAt = new Date().toISOString();
+    const serialized = JSON.stringify(schema);
+    revisionsDir.createFile('v' + version + '.json', serialized, MimeType.PLAIN_TEXT);
+
     const oldSchemas = folder.getFilesByName('schema.json');
     while (oldSchemas.hasNext()) oldSchemas.next().setTrashed(true);
-    folder.createFile('schema.json', JSON.stringify(schema), MimeType.PLAIN_TEXT);
+    folder.createFile('schema.json', serialized, MimeType.PLAIN_TEXT);
 
     const webAppUrl = ScriptApp.getService().getUrl();
     return {
@@ -374,7 +457,8 @@ function publishForm_(body) {
       responseSheetUrl: ss.getUrl(),
       driveFolderUrl: folder.getUrl(),
       schemaVersion: version,
-      engineVersion: ENGINE_VERSION
+      engineVersion: ENGINE_VERSION,
+      manifestVersion: MANIFEST_VERSION
     };
   } catch (err) {
     if (createdNew) {
@@ -383,6 +467,47 @@ function publishForm_(body) {
     }
     throw { message: 'فشل النشر وتم التراجع عن الموارد الجزئية: ' + (err.message || err), code: 'PUBLISH_ROLLED_BACK' };
   }
+}
+
+function listRevisions_(formId) {
+  const rec = findRegistryRow_(cleanId_(formId));
+  if (!rec) throw { message: 'Form not found', code: 'FORM_NOT_FOUND' };
+  const folder = DriveApp.getFolderById(rec.folderId);
+  const revDirIt = folder.getFoldersByName('revisions');
+  const revisions = [];
+  if (revDirIt.hasNext()) {
+    const files = revDirIt.next().getFiles();
+    while (files.hasNext()) {
+      const f = files.next();
+      const m = f.getName().match(/^v(\d+)\.json$/);
+      if (m) {
+        revisions.push({ version: Number(m[1]), createdAt: f.getDateCreated().toISOString(), sizeBytes: f.getSize() });
+      }
+    }
+  }
+  revisions.sort(function(a, b){ return b.version - a.version; });
+  return { formId: rec.formId, currentVersion: Number(rec.schemaVersion || 1), revisions: revisions };
+}
+
+function rollbackRevision_(formId, targetVersion) {
+  const rec = findRegistryRow_(cleanId_(formId));
+  if (!rec) throw { message: 'Form not found', code: 'FORM_NOT_FOUND' };
+  if (!targetVersion || targetVersion < 1) throw { message: 'رقم الإصدار المستهدف غير صالح.', code: 'INVALID_VERSION' };
+
+  const folder = DriveApp.getFolderById(rec.folderId);
+  const revDirIt = folder.getFoldersByName('revisions');
+  if (!revDirIt.hasNext()) throw { message: 'لا توجد نسخ سابقة للاسترجاع.', code: 'REVISION_NOT_FOUND' };
+  const files = revDirIt.next().getFilesByName('v' + targetVersion + '.json');
+  if (!files.hasNext()) throw { message: 'الإصدار المطلوب غير موجود: v' + targetVersion, code: 'REVISION_NOT_FOUND' };
+
+  const snapshot = files.next().getBlob().getDataAsString('UTF-8');
+  const parsed = JSON.parse(snapshot);
+  const oldSchemas = folder.getFilesByName('schema.json');
+  while (oldSchemas.hasNext()) oldSchemas.next().setTrashed(true);
+  folder.createFile('schema.json', snapshot, MimeType.PLAIN_TEXT);
+
+  updateRegistryRow_(rec.rowIndex, String(parsed.title || rec.title), rec.status, targetVersion);
+  return { formId: rec.formId, rolledBackTo: targetVersion, schemaVersion: targetVersion };
 }
 
 function setFormStatus_(formId, status) {
@@ -404,7 +529,7 @@ function getFormStats_(formId, page, pageSize) {
 
   const ss = SpreadsheetApp.openById(rec.sheetId);
   const rSheet = ss.getSheetByName('Responses');
-  const uSheet = ss.getSheetByName('Uploads');
+  const uSheet = ensureUploadsSheet_(ss);
   const rLast = rSheet.getLastRow();
   const count = Math.max(0, rLast - 1);
   const lastAt = count > 0 ? String(rSheet.getRange(rLast, 2).getValue()) : null;
@@ -413,13 +538,15 @@ function getFormStats_(formId, page, pageSize) {
   if (count > 0) {
     const rEnd = Math.max(2, rLast - (safePage - 1) * safeSize);
     const rStart = Math.max(2, rEnd - safeSize + 1);
+    const colCount = Math.min(10, Math.max(8, rSheet.getLastColumn()));
     if (rStart <= rEnd) {
-      const rValues = rSheet.getRange(rStart, 1, rEnd - rStart + 1, 8).getValues().reverse();
+      const rValues = rSheet.getRange(rStart, 1, rEnd - rStart + 1, colCount).getValues().reverse();
       rValues.forEach(function(row){
         responses.push({
           submission_id: String(row[0]),
           submitted_at: String(row[1]),
           answers_json: String(row[5] || '{}'),
+          answers_other_json: row.length > 9 ? String(row[9] || '') : '',
           upload_count: Number(row[6] || 0),
           status: String(row[7] || 'accepted')
         });
@@ -471,27 +598,42 @@ function exportFormCsv_(formId) {
   }).join('\n');
 }
 
-function validateAnswersAgainstSchema_(schema, answers, uploadIds, ss, submissionId) {
+function validateAnswersAgainstSchema_(schema, answers, answersOther, uploadTokens, uSheet, submissionId) {
   const questions = schema.questions || [];
   const knownIds = {};
   questions.forEach(function(q){ if (q && q.id) knownIds[q.id] = true; });
   const extraKey = Object.keys(answers).find(function(k){ return !knownIds[k]; });
   if (extraKey) return 'حقل غير معروف في الإرسال: ' + extraKey;
+  const extraOtherKey = Object.keys(answersOther || {}).find(function(k){ return !knownIds[k]; });
+  if (extraOtherKey) return 'حقل (أخرى) غير معروف في الإرسال: ' + extraOtherKey;
+
+  const uRows = uploadTokens.length > 0 ? uSheet.getDataRange().getValues() : [];
+  // Verify every provided upload token belongs to this submission + question + PENDING status
+  for (let t = 0; t < uploadTokens.length; t++) {
+    const tk = uploadTokens[t] || {};
+    const matched = uRows.some(function(r, idx){
+      return idx > 0 &&
+        String(r[0]) === String(tk.fileId || '') &&
+        String(r[1]) === submissionId &&
+        String(r[2]) === String(tk.questionId || '') &&
+        String(r[7] || '').toUpperCase() === 'PENDING' &&
+        String(r[9] || '') !== '' &&
+        String(r[9] || '') === String(tk.token || '');
+    });
+    if (!matched) return 'رمز التحقق للمرفق غير صالح أو منتهي الصلاحية.';
+  }
 
   for (let i = 0; i < questions.length; i++) {
     const q = questions[i];
     if (q.type === 'SECTION') continue;
     const raw = answers[q.id];
     const strVal = Array.isArray(raw) ? raw.join(',') : String(raw === undefined || raw === null ? '' : raw).trim();
+    const otherVal = String((answersOther && answersOther[q.id]) || '').trim();
     const v = q.validation || {};
 
     if (q.type === 'FILE_UPLOAD') {
       if (q.required) {
-        const uRows = ss.getSheetByName('Uploads').getDataRange().getValues();
-        const found = uRows.some(function(r, idx){
-          const active = String(r[7] || '') !== 'DELETED' && String(r[7] || '') !== 'EXPIRED';
-          return idx > 0 && active && String(r[1]) === submissionId && String(r[2]) === q.id && uploadIds.indexOf(String(r[0])) !== -1;
-        });
+        const found = uploadTokens.some(function(tk){ return tk && String(tk.questionId) === q.id; });
         if (!found) return 'يرجى إرفاق ملف مطلوب للسؤال: ' + q.title;
       }
       continue;
@@ -516,14 +658,14 @@ function validateAnswersAgainstSchema_(schema, answers, uploadIds, ss, submissio
       if (v.maxNumber !== undefined && v.maxNumber !== null && n > Number(v.maxNumber)) return 'القيمة أكبر من الحد الأقصى: ' + q.title;
     }
     if (q.type === 'DATE_TIME') {
-      const mode = q.dateTimeMode || 'DATE';
-      if (mode === 'DATE' && !/^\d{4}-\d{2}-\d{2}$/.test(strVal)) return 'صيغة التاريخ غير صالحة: ' + q.title;
-      if (mode === 'TIME' && !/^\d{2}:\d{2}(:\d{2})?$/.test(strVal)) return 'صيغة الوقت غير صالحة: ' + q.title;
-      if (mode === 'DATE_TIME' && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(strVal)) return 'صيغة التاريخ والوقت غير صالحة: ' + q.title;
+      if (!isValidCalendarDate_(strVal, q.dateTimeMode || 'DATE')) return 'تاريخ أو وقت غير صالح تقويميًا: ' + q.title;
     }
     if (q.type === 'MULTIPLE_CHOICE' || q.type === 'DROPDOWN') {
       const allowedOpts = (q.options || []).map(function(o){ return String(o.label); });
-      if (!q.allowOtherOption && allowedOpts.length > 0 && allowedOpts.indexOf(strVal) === -1) {
+      if (strVal === '__OTHER__') {
+        if (!q.allowOtherOption) return 'خيار (أخرى) غير مفعّل لهذا السؤال: ' + q.title;
+        if (otherVal.length > MAX_OTHER_TEXT_LEN) return 'نص (أخرى) أطول من الحد المسموح: ' + q.title;
+      } else if (allowedOpts.length > 0 && allowedOpts.indexOf(strVal) === -1) {
         return 'القيمة المختارة غير موجودة ضمن خيارات السؤال: ' + q.title;
       }
     }
@@ -532,9 +674,13 @@ function validateAnswersAgainstSchema_(schema, answers, uploadIds, ss, submissio
       if (v.minChoices && arr.length < Number(v.minChoices)) return 'عدد الاختيارات أقل من المطلوب: ' + q.title;
       if (v.maxChoices && arr.length > Number(v.maxChoices)) return 'عدد الاختيارات يتجاوز الحد: ' + q.title;
       const allowedOpts = (q.options || []).map(function(o){ return String(o.label); });
-      if (!q.allowOtherOption && allowedOpts.length > 0) {
-        const bad = arr.find(function(item){ return allowedOpts.indexOf(item) === -1; });
-        if (bad !== undefined) return 'خيار غير مسموح في السؤال: ' + q.title;
+      const bad = arr.find(function(item){
+        if (item === '__OTHER__') return !q.allowOtherOption;
+        return allowedOpts.length > 0 && allowedOpts.indexOf(item) === -1;
+      });
+      if (bad !== undefined) return 'خيار غير مسموح في السؤال: ' + q.title;
+      if (arr.indexOf('__OTHER__') !== -1 && otherVal.length > MAX_OTHER_TEXT_LEN) {
+        return 'نص (أخرى) أطول من الحد المسموح: ' + q.title;
       }
     }
     if (q.type === 'LINEAR_SCALE') {
@@ -545,13 +691,72 @@ function validateAnswersAgainstSchema_(schema, answers, uploadIds, ss, submissio
   return null;
 }
 
-function markUploadsLinked_(uSheet, submissionId, uploadIds) {
+function isValidCalendarDate_(val, mode) {
+  const s = String(val || '').trim();
+  if (!s) return false;
+  if (mode === 'TIME') {
+    return /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(s);
+  }
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (!m) return false;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== (mo - 1) || dt.getUTCDate() !== d) return false;
+  if (mode === 'DATE_TIME') {
+    if (m[4] === undefined || m[5] === undefined) return false;
+    if (Number(m[4]) > 23 || Number(m[5]) > 59) return false;
+  }
+  return true;
+}
+
+function hasDoubleBlockedExtension_(filename) {
+  const parts = String(filename || '').split('.');
+  if (parts.length < 3) return false;
+  for (let i = 1; i < parts.length - 1; i++) {
+    if (BLOCKED_EXTS.indexOf(parts[i].toUpperCase()) !== -1) return true;
+  }
+  return false;
+}
+
+function markUploadsLinked_(uSheet, submissionId, uploadTokens) {
+  const ids = uploadTokens.map(function(t){ return String(t.fileId || ''); });
   const rows = uSheet.getDataRange().getValues();
   for (let i = 1; i < rows.length; i++) {
-    if (String(rows[i][1]) === submissionId && uploadIds.indexOf(String(rows[i][0])) !== -1) {
+    if (String(rows[i][1]) === submissionId && ids.indexOf(String(rows[i][0])) !== -1) {
       uSheet.getRange(i + 1, 8).setValue('LINKED');
     }
   }
+}
+
+function ensureUploadsSheet_(ss) {
+  let sh = ss.getSheetByName('Uploads');
+  if (!sh) {
+    sh = ss.insertSheet('Uploads');
+    sh.appendRow(['file_id','submission_id','question_id','filename','mime_type','size_bytes','drive_url','upload_status','uploaded_at','upload_token']);
+  } else if (sh.getLastColumn() < 10) {
+    sh.getRange(1, 10).setValue('upload_token');
+  }
+  return sh;
+}
+
+function ensureIdempotencySheet_(ss) {
+  let sh = ss.getSheetByName('Idempotency');
+  if (!sh) {
+    sh = ss.insertSheet('Idempotency');
+    sh.appendRow(['idemp_key','receipt_id','status','created_at']);
+  }
+  return sh;
+}
+
+function findIdempotencyReceipt_(idempSheet, compositeKey) {
+  const last = idempSheet.getLastRow();
+  if (last <= 1) return null;
+  const keys = idempSheet.getRange(2, 1, last - 1, 2).getValues();
+  for (let i = keys.length - 1; i >= 0; i--) {
+    if (String(keys[i][0]) === compositeKey) return String(keys[i][1]);
+  }
+  return null;
 }
 
 function verifyMagicMime_(bytes, ext) {
@@ -569,6 +774,19 @@ function checkRateLimit_(key, maxPerMin) {
   const count = Number(cache.get(key) || '0');
   if (count >= maxPerMin) throw { message: 'تم تجاوز حد الطلبات مؤقتًا، يرجى المحاولة بعد دقيقة.', code: 'RATE_LIMITED' };
   cache.put(key, String(count + 1), 60);
+}
+
+function mapErrorPayload_(err) {
+  const raw = err && err.message ? String(err.message) : String(err || 'Server error');
+  if (/quota|service invoked too many times/i.test(raw)) {
+    return { ok: false, error: 'تم الوصول مؤقتًا لحصة Google Apps Script اليومية. يرجى المحاولة لاحقًا.', code: 'QUOTA_EXCEEDED' };
+  }
+  return { ok: false, error: raw, code: (err && err.code) ? err.code : 'SERVER_ERROR' };
+}
+
+function mapErrorResponse_(err) {
+  const p = mapErrorPayload_(err);
+  return jsonErr_(p.error, p.code);
 }
 
 function sanitizeCell_(s) {

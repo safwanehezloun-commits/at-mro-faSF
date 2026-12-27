@@ -71,15 +71,17 @@ import com.example.domain.model.LayoutDirectionMode
 import com.example.domain.model.QuestionType
 import com.example.domain.model.TextFormatType
 import com.example.domain.model.ThemeCatalog
+import com.example.domain.model.ThemeContrastGuard
 import com.example.domain.model.ThemeEffectType
+import com.example.ui.components.ThemeSceneArtwork
 import com.example.ui.theme.CairoFontFamily
 import com.example.ui.theme.IbmPlexArabicFontFamily
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import java.util.UUID
 
 /**
- * Interactive 100% native Jetpack Compose form preview renderer supporting all 30 themes
- * from [ThemeCatalog], separated [FormFlowMode], dark/light contrast, grid/scanline patterns,
+ * Interactive 100% native Jetpack Compose form preview renderer supporting all 50 themes
+ * from [ThemeCatalog], separated [FormFlowMode], ThemeSceneArtwork headers, WCAG contrast,
  * client-side validation, and dry-run receipts — zero WebView renderer crash risk.
  */
 @Composable
@@ -101,7 +103,9 @@ fun NativeInteractiveFormPreview(
     val borderColor = remember(tokens.borderHex) { parsePreviewColor(tokens.borderHex, Color(0xFFCBD5E1)) }
     val errorColor = remember(tokens.errorHex) { parsePreviewColor(tokens.errorHex, Color(0xFFDC2626)) }
     val successColor = remember(tokens.successHex) { parsePreviewColor(tokens.successHex, Color(0xFF059669)) }
-    val onPrimary = if (tokens.isDark) Color(0xFF090D0B) else Color.White
+    val onPrimary = remember(tokens.primaryHex) {
+        parsePreviewColor(ThemeContrastGuard.bestForegroundFor(tokens.primaryHex), Color.White)
+    }
 
     val radius = tokens.cornerRadiusDp.coerceIn(0, 28).dp
     val spacing = tokens.fieldSpacingDp.coerceIn(8, 28).dp
@@ -234,9 +238,9 @@ fun NativeInteractiveFormPreview(
                 ) {
                     Text(
                         text = if (isRtl) {
-                            "معاينة سريعة (${preset.nameAr} • Engine v${FormHtmlRenderer.ENGINE_VERSION}) — لا يُرسل أي رد فعلي"
+                            "معاينة سريعة (${preset.nameAr} • v${FormHtmlRenderer.ENGINE_VERSION} • Manifest v${FormHtmlRenderer.MANIFEST_VERSION}) — لا يُرسل أي رد فعلي"
                         } else {
-                            "Quick Preview (${preset.nameEn} • Engine v${FormHtmlRenderer.ENGINE_VERSION}) — Dry run"
+                            "Quick Preview (${preset.nameEn} • v${FormHtmlRenderer.ENGINE_VERSION} • Manifest v${FormHtmlRenderer.MANIFEST_VERSION}) — Dry run"
                         },
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = Color(0xFF92400E),
@@ -302,7 +306,11 @@ fun NativeInteractiveFormPreview(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column {
-                            Box(modifier = Modifier.fillMaxWidth().height(5.dp).background(primary))
+                            ThemeSceneArtwork(
+                                preset = preset,
+                                modifier = Modifier.fillMaxWidth().height(92.dp)
+                            )
+                            Box(modifier = Modifier.fillMaxWidth().height(3.dp).background(primary))
                             Column(
                                 modifier = Modifier.padding(20.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)

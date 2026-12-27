@@ -33,6 +33,7 @@ data class AppSettings(
     val uiDirection: LayoutDirectionMode = LayoutDirectionMode.RTL,
     val themeMode: ThemeModePreference = ThemeModePreference.SYSTEM,
     val favoriteThemeIds: Set<String> = emptySet(),
+    val recentThemeIds: List<String> = emptyList(),
     val lastPingAtMs: Long = 0L
 ) {
     val isBackendConfigured: Boolean
@@ -63,6 +64,7 @@ class SettingsDataStore(private val context: Context) {
         val UI_DIR = stringPreferencesKey("ui_direction")
         val THEME_MODE = stringPreferencesKey("theme_mode_override")
         val FAVORITE_THEMES = stringPreferencesKey("favorite_theme_ids_csv")
+        val RECENT_THEMES = stringPreferencesKey("recent_theme_ids_csv")
         val LAST_PING_AT = stringPreferencesKey("last_ping_at_ms")
     }
 
@@ -77,6 +79,10 @@ class SettingsDataStore(private val context: Context) {
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .toSet()
+        val recentList = prefs[Keys.RECENT_THEMES].orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
         AppSettings(
             gasWebAppUrl = prefs[Keys.GAS_URL].orEmpty(),
             adminToken = decrypted,
@@ -91,6 +97,7 @@ class SettingsDataStore(private val context: Context) {
             themeMode = runCatching { ThemeModePreference.valueOf(themeModeStr) }
                 .getOrDefault(ThemeModePreference.SYSTEM),
             favoriteThemeIds = favSet,
+            recentThemeIds = recentList,
             lastPingAtMs = prefs[Keys.LAST_PING_AT]?.toLongOrNull() ?: 0L
         )
     }
@@ -129,6 +136,17 @@ class SettingsDataStore(private val context: Context) {
                 .toMutableSet()
             if (presetId in current) current.remove(presetId) else current.add(presetId)
             prefs[Keys.FAVORITE_THEMES] = current.joinToString(",")
+        }
+    }
+
+    suspend fun recordRecentTheme(presetId: String) {
+        context.formStudioDataStore.edit { prefs ->
+            val current = prefs[Keys.RECENT_THEMES].orEmpty()
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it != presetId }
+            val updated = (listOf(presetId) + current).take(8)
+            prefs[Keys.RECENT_THEMES] = updated.joinToString(",")
         }
     }
 

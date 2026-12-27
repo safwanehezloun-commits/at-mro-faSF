@@ -3,8 +3,10 @@ package com.example
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -121,6 +123,35 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            }.getOrNull()?.takeIf { it.isNotBlank() }?.let { rawJson ->
+                viewModel.importProjectBackup(rawJson)
+            }
+        }
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val backupJson = viewModel.exportActiveProjectBackupJson()
+            if (backupJson != null) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(backupJson) }
+                }.onSuccess {
+                    android.widget.Toast.makeText(context, "تم حفظ النسخة الاحتياطية بنجاح", android.widget.Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    android.widget.Toast.makeText(context, "تعذر حفظ الملف", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     LaunchedEffect(uiState.snackbarMessage) {
         uiState.snackbarMessage?.let { msg ->
@@ -248,6 +279,11 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                                     onOpenPreview = { viewModel.navigateTo(AppRoute.PREVIEW) },
                                     onOpenPublish = { viewModel.navigateTo(AppRoute.PUBLISH) },
                                     onBack = { viewModel.navigateBack() },
+                                    canUndo = uiState.canUndo,
+                                    canRedo = uiState.canRedo,
+                                    autosaveLabel = uiState.autosaveState.labelAr,
+                                    onUndo = viewModel::undo,
+                                    onRedo = viewModel::redo,
                                     workflowHeader = {
                                         com.example.ui.components.WorkflowStepperBar(
                                             currentStepIndex = 0,
@@ -266,7 +302,13 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                                 DesignStudioScreen(
                                     schema = schema,
                                     favoriteThemeIds = settings.favoriteThemeIds,
+                                    recentThemeIds = settings.recentThemeIds,
+                                    canUndo = uiState.canUndo,
+                                    canRedo = uiState.canRedo,
+                                    onUndo = viewModel::undo,
+                                    onRedo = viewModel::redo,
                                     onToggleFavorite = viewModel::toggleFavoriteTheme,
+                                    onSelectPreset = viewModel::switchPreset,
                                     onUpdateTheme = viewModel::updateTheme,
                                     onUpdateDirection = { dir ->
                                         viewModel.updateActiveSchema {
@@ -321,6 +363,11 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                                     onOpenSettings = { viewModel.navigateTo(AppRoute.SETTINGS) },
                                     onOpenResponses = { viewModel.navigateTo(AppRoute.RESPONSES) },
                                     onBack = { viewModel.navigateBack() },
+                                    onExportBackup = {
+                                        val safeName = schema.formId.ifBlank { "form" }.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                                        exportBackupLauncher.launch("${safeName}.formstudio.json")
+                                    },
+                                    onRollbackRevision = viewModel::rollbackActiveRevision,
                                     workflowHeader = {
                                         com.example.ui.components.WorkflowStepperBar(
                                             currentStepIndex = 3,
@@ -357,6 +404,9 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                             onSave = viewModel::saveSettings,
                             onTestConnection = viewModel::testConnection,
                             onOpenAppsScriptKit = { viewModel.navigateTo(AppRoute.APPS_SCRIPT_KIT) },
+                            onImportBackupClick = {
+                                importBackupLauncher.launch(arrayOf("application/json", "text/plain"))
+                            },
                             onBack = if (isTopLevel) null else ({ viewModel.navigateBack() })
                         )
 

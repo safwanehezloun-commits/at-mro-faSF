@@ -282,6 +282,75 @@ class FormStudioRepository(
         settingsStore.toggleFavoriteTheme(presetId)
     }
 
+    suspend fun recordRecentTheme(presetId: String) {
+        settingsStore.recordRecentTheme(presetId)
+    }
+
+    /**
+     * Produces a versioned, portable `.formstudio.json` backup without storing any secrets/tokens.
+     */
+    fun exportProjectBackupJson(schema: FormSchema): String {
+        val wrapper = org.json.JSONObject()
+            .put("format", "formstudio-backup")
+            .put("backupVersion", 1)
+            .put("engineVersion", com.example.data.renderer.FormHtmlRenderer.ENGINE_VERSION)
+            .put("manifestVersion", com.example.data.renderer.FormHtmlRenderer.MANIFEST_VERSION)
+            .put("exportedAt", System.currentTimeMillis())
+            .put("schema", org.json.JSONObject(serializeSchema(schema.copy(theme = schema.theme.migrated()))))
+        return wrapper.toString(2)
+    }
+
+    /**
+     * Validates and imports a `.formstudio.json` backup (or raw FormSchema JSON) as a new draft copy.
+     */
+    suspend fun importProjectBackupJson(rawJson: String): SchemaLoadResult {
+        val schemaJson = try {
+            val root = org.json.JSONObject(rawJson)
+            if (root.has("schema") && root.optJSONObject("schema") != null) {
+                root.getJSONObject("schema").toString()
+            } else {
+                rawJson
+            }
+        } catch (_: Exception) {
+            return SchemaLoadResult.Corrupted(rawJson, "ملف النسخة الاحتياطية ليس بصيغة JSON صالحة.")
+        }
+
+        return when (val loaded = loadSchemaSafely(schemaJson)) {
+            is SchemaLoadResult.Corrupted -> loaded
+            is SchemaLoadResult.Success -> {
+                val orig = loaded.schema
+                val newId = "fs_${java.util.UUID.randomUUID().toString().replace("-", "").take(12)}"
+                val restored = orig.copy(
+                    formId = newId,
+                    title = orig.title.ifBlank { "نموذج مستعاد" },
+                    status = FormStatus.DRAFT,
+                    schemaVersion = 1,
+                    theme = orig.theme.migrated(),
+                    createdAt = System.currentTimeMillis(),
+                    updatedAt = System.currentTimeMillis()
+                )
+                saveSchema(restored)
+                logEvent(newId, "IMPORT", "SUCCESS", "تم استيراد نسخة احتياطية للمشروع بنجاح: ${restored.title}")
+                SchemaLoadResult.Success(restored)
+            }
+        }
+    }
+
+    suspend fun rollbackRevision(project: FormProjectEntity, targetVersion: Int): BackendResult<Int> {
+        val cfg = settings.first()
+        if (!cfg.isBackendConfigured) {
+            return BackendResult.Err("إعدادات Apps Script غير مكتملة.", "AUTH_MISSING")
+        }
+        val res = appsScriptClient.rollbackRevision(cfg.gasWebAppUrl, cfg.adminToken, project.formId, targetVersion)
+        if (res is BackendResult.Ok) {
+            projectDao.upsertProject(project.copy(schemaVersion = res.data, updatedAt = System.currentTimeMillis()))
+            logEvent(project.formId, "PUBLISH", "SUCCESS", "تم التراجع إلى الإصدار المنشور v${res.data}.")
+        } else if (res is BackendResult.Err) {
+            logEvent(project.formId, "PUBLISH", "ERROR", "[${res.code}] فشل التراجع: ${res.messageAr}")
+        }
+        return res
+    }
+
     suspend fun clearAuditLogs() = auditLogDao.clearAll()
 
     suspend fun logEvent(formId: String?, action: String, status: String, message: String) {

@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -56,6 +57,7 @@ fun SettingsScreen(
     onSave: (String, String, Boolean, Int, Int, String, LayoutDirectionMode, ThemeModePreference) -> Unit,
     onTestConnection: (String, String) -> Unit,
     onOpenAppsScriptKit: () -> Unit,
+    onImportBackupClick: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null
 ) {
     var gasUrl by remember { mutableStateOf(settings.gasWebAppUrl) }
@@ -93,7 +95,7 @@ fun SettingsScreen(
             }
 
             NoticeBanner(
-                text = "لا يتطلب FormStudio Stable v1.0 أي Google API Key. يُشفَّر ADMIN_TOKEN محليًا عبر Android Keystore ويُستثنى من النسخ الاحتياطي السحابي تلقائيًا."
+                text = "لا يتطلب FormStudio (Engine v3.0.0 • Manifest v3) أي Google API Key. يُشفَّر ADMIN_TOKEN محليًا عبر Android Keystore ويُستثنى من النسخ الاحتياطي السحابي تلقائيًا."
             )
 
             // Backend Kit shortcut card
@@ -103,9 +105,9 @@ fun SettingsScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("حزمة كود Google Apps Script (Stable v1.0)", style = MaterialTheme.typography.titleMedium)
+                    Text("حزمة كود Google Apps Script (Engine v3.0.0 • Manifest v3)", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "انسخ ملفات Code.gs و Index.html و appsscript.json المحدّثة مباشرة إلى script.google.com لتفعيل النشر والرفع الفعلي للملفات والتحقق الخادمي.",
+                        "انسخ ملفات Code.gs و Index.html و appsscript.json المحدّثة إلى script.google.com لتفعيل سجل Idempotency الدائم، رموز upload_token، والتراجع عن الإصدارات.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Button(
@@ -263,6 +265,31 @@ fun SettingsScreen(
                 Text("حفظ الإعدادات بأمان")
             }
 
+            if (onImportBackupClick != null) {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("النسخ الاحتياطي واستعادة المشاريع", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "استورد ملف نسخة احتياطية بصيغة .formstudio.json أو .json عبر منتقي المستندات الآمن (دون الحاجة لصلاحيات التخزين).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = onImportBackupClick,
+                            modifier = Modifier.fillMaxWidth().testTag("settings_import_backup_button")
+                        ) {
+                            Icon(Icons.Filled.FileUpload, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("استيراد نسخة احتياطية (.json)")
+                        }
+                    }
+                }
+            }
+
             // Privacy & Data Retention disclosure card
             Surface(
                 shape = MaterialTheme.shapes.large,
@@ -272,7 +299,7 @@ fun SettingsScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("الخصوصية والاحتفاظ بالبيانات", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "• تُحفظ مشاريعك ومسوداتك محليًا على جهازك فقط.\n• عند النشر، تُرسل إجابات المستجيبين وملفاتهم إلى حساب Google الخاص بك (ملف Sheets منفصل ومجلد Drive منفصل لكل نموذج) ولا تُرسل إلى نموذج Google Forms الأصلي.\n• حذف مشروع من التطبيق لا يحذف ملفات Google Sheets أو Drive تلقائيًا.\n• لا يجمع FormStudio أي بيانات تحليلات خارجية ولا يستخدم مفتاح Gemini أو Firebase في الإصدار المستقر.",
+                        text = "• تُحفظ مشاريعك ومسوداتك محليًا على جهازك فقط (Engine v3.0.0 • Manifest v3).\n• يُستثنى رمز ADMIN_TOKEN المشفّر تلقائيًا من Android Auto Backup ويجب إعادة إدخاله عند الانتقال لهاتف جديد.\n• عند النشر، تُرسل إجابات المستجيبين وملفاتهم إلى حساب Google الخاص بك (ملف Sheets منفصل ومجلد Drive منفصل لكل نموذج) ولا تُرسل إلى نموذج Google Forms الأصلي.\n• حذف مشروع من التطبيق لا يحذف ملفات Google Sheets أو Drive تلقائيًا.\n• لا يستخدم FormStudio أي خدمات Firebase أو Gemini أو تحليلات خارجية.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

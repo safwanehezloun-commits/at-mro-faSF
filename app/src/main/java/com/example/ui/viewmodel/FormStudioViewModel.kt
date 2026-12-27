@@ -63,6 +63,11 @@ data class CorruptedSchemaState(
     val rawJson: String
 )
 
+enum class AutosaveState(val labelAr: String) {
+    SAVED("محفوظ تلقائيًا"),
+    SAVING("جاري الحفظ...")
+}
+
 data class MainUiState(
     val currentRoute: AppRoute = AppRoute.HOME,
     val backStack: List<AppRoute> = emptyList(),
@@ -79,7 +84,10 @@ data class MainUiState(
     val exportedCsv: String? = null,
     val searchQuery: String = "",
     val statusFilter: String = "ALL",
-    val snackbarMessage: String? = null
+    val snackbarMessage: String? = null,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val autosaveState: AutosaveState = AutosaveState.SAVED
 )
 
 class FormStudioViewModel(private val repository: FormStudioRepository) : ViewModel() {
@@ -95,6 +103,23 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    private val undoStack = ArrayDeque<FormSchema>()
+    private val redoStack = ArrayDeque<FormSchema>()
+    private val maxHistorySteps = 30
+
+    private fun clearHistory() {
+        undoStack.clear()
+        redoStack.clear()
+        _uiState.update { it.copy(canUndo = false, canRedo = false) }
+    }
+
+    private fun pushUndoSnapshot(snapshot: FormSchema) {
+        if (undoStack.size >= maxHistorySteps) undoStack.removeFirst()
+        undoStack.addLast(snapshot)
+        redoStack.clear()
+        _uiState.update { it.copy(canUndo = undoStack.isNotEmpty(), canRedo = false) }
+    }
 
     fun navigateTo(route: AppRoute, clearStack: Boolean = false) {
         _uiState.update { state ->
@@ -203,6 +228,7 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
                 }
             }
             is SchemaLoadResult.Success -> {
+                clearHistory()
                 _uiState.update {
                     it.copy(
                         activeSchema = loaded.schema,
@@ -311,15 +337,55 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
         }
     }
 
-    fun updateActiveSchema(persistImmediately: Boolean = true, transform: (FormSchema) -> FormSchema) {
+    fun updateActiveSchema(persistImmediately: Boolean = true, recordUndo: Boolean = true, transform: (FormSchema) -> FormSchema) {
         val current = _uiState.value.activeSchema ?: return
         val updated = transform(current).copy(updatedAt = System.currentTimeMillis())
-        _uiState.update { it.copy(activeSchema = updated) }
+        if (updated == current) return
+        if (recordUndo) pushUndoSnapshot(current)
+        _uiState.update { it.copy(activeSchema = updated, autosaveState = if (persistImmediately) AutosaveState.SAVING else it.autosaveState) }
         if (persistImmediately) {
             viewModelScope.launch {
                 val saved = repository.saveSchema(updated)
-                _uiState.update { it.copy(activeProject = saved) }
+                _uiState.update { it.copy(activeProject = saved, autosaveState = AutosaveState.SAVED) }
             }
+        }
+    }
+
+    fun undo() {
+        val current = _uiState.value.activeSchema ?: return
+        val prev = undoStack.removeLastOrNull() ?: return
+        if (redoStack.size >= maxHistorySteps) redoStack.removeFirst()
+        redoStack.addLast(current)
+        _uiState.update {
+            it.copy(
+                activeSchema = prev,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                autosaveState = AutosaveState.SAVING
+            )
+        }
+        viewModelScope.launch {
+            val saved = repository.saveSchema(prev)
+            _uiState.update { it.copy(activeProject = saved, autosaveState = AutosaveState.SAVED) }
+        }
+    }
+
+    fun redo() {
+        val current = _uiState.value.activeSchema ?: return
+        val next = redoStack.removeLastOrNull() ?: return
+        if (undoStack.size >= maxHistorySteps) undoStack.removeFirst()
+        undoStack.addLast(current)
+        _uiState.update {
+            it.copy(
+                activeSchema = next,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                autosaveState = AutosaveState.SAVING
+            )
+        }
+        viewModelScope.launch {
+            val saved = repository.saveSchema(next)
+            _uiState.update { it.copy(activeProject = saved, autosaveState = AutosaveState.SAVED) }
         }
     }
 
@@ -329,10 +395,56 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
 
     fun switchPreset(presetId: ThemePresetId) {
         updateTheme { it.withPreset(presetId) }
+        viewModelScope.launch { repository.recordRecentTheme(presetId.name) }
     }
 
     fun switchFlowMode(flowMode: FormFlowMode) {
         updateTheme { it.copy(flowMode = flowMode) }
+    }
+
+    fun exportActiveProjectBackupJson(): String? {
+        val schema = _uiState.value.activeSchema ?: return null
+        return repository.exportProjectBackupJson(schema)
+    }
+
+    fun importProjectBackup(rawJson: String) {
+        viewModelScope.launch {
+            when (val res = repository.importProjectBackupJson(rawJson)) {
+                is SchemaLoadResult.Corrupted -> _uiState.update {
+                    it.copy(snackbarMessage = "تعذر استيراد النسخة الاحتياطية: ${res.errorMessage}")
+                }
+                is SchemaLoadResult.Success -> {
+                    clearHistory()
+                    val saved = repository.getProject(res.schema.formId)
+                    _uiState.update {
+                        it.copy(
+                            activeSchema = res.schema,
+                            activeProject = saved,
+                            snackbarMessage = "تمت استعادة المشروع '${res.schema.title}' كمسودة جديدة."
+                        )
+                    }
+                    navigateTo(AppRoute.EDITOR)
+                }
+            }
+        }
+    }
+
+    fun rollbackActiveRevision(targetVersion: Int) {
+        val proj = _uiState.value.activeProject ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(publishState = BackendActionState(isBusy = true)) }
+            when (val res = repository.rollbackRevision(proj, targetVersion)) {
+                is BackendResult.Ok -> _uiState.update {
+                    it.copy(
+                        activeProject = proj.copy(schemaVersion = res.data),
+                        publishState = BackendActionState(isBusy = false, message = "تم التراجع بنجاح إلى الإصدار v${res.data}.")
+                    )
+                }
+                is BackendResult.Err -> _uiState.update {
+                    it.copy(publishState = BackendActionState(isBusy = false, message = res.messageAr, isError = true))
+                }
+            }
+        }
     }
 
     fun addQuestion(type: QuestionType) {

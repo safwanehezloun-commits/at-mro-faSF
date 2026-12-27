@@ -17,7 +17,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayArrow
@@ -25,6 +27,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -33,7 +36,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -65,15 +73,19 @@ fun PublishScreen(
     onOpenSettings: () -> Unit,
     onOpenResponses: () -> Unit,
     onBack: () -> Unit,
+    onExportBackup: () -> Unit = {},
+    onRollbackRevision: ((Int) -> Unit)? = null,
     workflowHeader: (@Composable () -> Unit)? = null
 ) {
     val context = LocalContext.current
+    var showRollbackDialog by remember { mutableStateOf(false) }
     val longUrl = project?.publishedLongUrl
     val shortUrl = project?.publishedShortUrl
     val isPaused = project?.status == "PAUSED"
     val activePreset = ThemeCatalog.get(schema.theme.resolvedPresetId)
     val warningsCount = schema.questions.count { it.importStatus != ExtractionQuality.EXTRACTED }
     val hasQuestions = schema.questions.isNotEmpty()
+    val hasUnpublishedDraftHint = longUrl != null && project != null && schema.updatedAt > project.updatedAt
 
     Column(modifier = Modifier.fillMaxSize()) {
         FormStudioTopBar(title = "النشر والروابط", onBack = onBack)
@@ -113,7 +125,10 @@ fun PublishScreen(
                     CheckRow(ok = hasQuestions, text = if (hasQuestions) "المخطط جاهز ويحتوي على ${schema.questions.size} عنصر" else "أضف سؤالًا واحدًا على الأقل قبل النشر")
                     CheckRow(ok = warningsCount == 0, text = if (warningsCount == 0) "لا توجد عناصر غير مؤكدة أو تحذيرات استيراد" else "يوجد $warningsCount عنصر يحتاج مراجعة (تحذير استيراد)")
                     CheckRow(ok = isBackendConfigured, text = if (isBackendConfigured) "ربط Google Apps Script مفعّل" else "إعدادات Apps Script / ADMIN_TOKEN غير مكتملة")
-                    CheckRow(ok = true, text = "المحرك الموحّد v${FormHtmlRenderer.ENGINE_VERSION} • ${activePreset.nameAr} (${schema.theme.resolvedFlowMode.labelEn})")
+                    CheckRow(
+                        ok = true,
+                        text = "المحرك الموحّد v${FormHtmlRenderer.ENGINE_VERSION} • Manifest v${FormHtmlRenderer.MANIFEST_VERSION} • ${activePreset.nameAr}"
+                    )
                 }
             }
 
@@ -166,6 +181,14 @@ fun PublishScreen(
                     }
 
                     if (longUrl != null) {
+                        NoticeBanner(
+                            text = if (hasUnpublishedDraftHint) {
+                                "المسودة المحلية أحدث من آخر نسخة منشورة (v${project.schemaVersion}) — اضغط تحديث النسخة المنشورة لتطبيق التغييرات للزوار."
+                            } else {
+                                "النسخة المنشورة الحالية: v${project?.schemaVersion ?: 1}. أي تعديل جديد يُحفظ كمسودة محلية حتى تعيد النشر."
+                            },
+                            isWarning = hasUnpublishedDraftHint
+                        )
                         OutlinedButton(
                             onClick = onTogglePause,
                             enabled = !publishState.isBusy,
@@ -175,6 +198,27 @@ fun PublishScreen(
                             Spacer(Modifier.width(8.dp))
                             Text(if (isPaused) "إعادة تفعيل استقبال الردود" else "إيقاف استقبال الردود مؤقتًا")
                         }
+                        if (project != null && project.schemaVersion > 1 && onRollbackRevision != null && isBackendConfigured) {
+                            val prevVer = project.schemaVersion - 1
+                            OutlinedButton(
+                                onClick = { showRollbackDialog = true },
+                                enabled = !publishState.isBusy,
+                                modifier = Modifier.fillMaxWidth().testTag("publish_rollback_button")
+                            ) {
+                                Icon(Icons.Filled.History, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("التراجع للإصدار السابق (v$prevVer)")
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onExportBackup,
+                        modifier = Modifier.fillMaxWidth().testTag("publish_export_backup_button")
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("تصدير نسخة احتياطية (.formstudio.json)")
                     }
 
                     publishState.message?.let { msg ->
@@ -241,6 +285,33 @@ fun PublishScreen(
                 )
             }
         }
+    }
+
+    if (showRollbackDialog && project != null && project.schemaVersion > 1 && onRollbackRevision != null) {
+        val targetVersion = project.schemaVersion - 1
+        AlertDialog(
+            onDismissRequest = { showRollbackDialog = false },
+            title = { Text("تأكيد التراجع للإصدار v$targetVersion") },
+            text = {
+                Text(
+                    "سيتم استعادة لقطة المخطط المحفوظة في Drive للإصدار v$targetVersion وتحديث الصفحة المنشورة دون حذف الردود أو الملفات السابقة.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRollbackDialog = false
+                        onRollbackRevision(targetVersion)
+                    }
+                ) {
+                    Text("تأكيد التراجع")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRollbackDialog = false }) { Text("إلغاء") }
+            }
+        )
     }
 }
 

@@ -15,6 +15,9 @@ import com.example.domain.model.FormThemeConfig
 import com.example.domain.model.ImportResult
 import com.example.domain.model.QuestionType
 import com.example.domain.model.ThemeCatalog
+import com.example.domain.model.ThemeContrastGuard
+import com.example.domain.model.ThemeManifestV3
+import com.example.domain.model.ThemeManifestValidator
 import com.example.domain.model.ThemeMigration
 import com.example.domain.model.ThemePresetId
 import org.junit.Assert.assertEquals
@@ -75,7 +78,6 @@ class FormStudioUnitTests {
         val s1 = (res1 as ImportResult.Success).schema
         val s2 = (res2 as ImportResult.Success).schema
 
-        // Deterministic formId ignores query string differences
         assertEquals(s1.formId, s2.formId)
         assertEquals(3, s1.questions.size)
 
@@ -91,31 +93,91 @@ class FormStudioUnitTests {
     }
 
     @Test
-    fun themeCatalog_hasAll30UniqueThemesAndLosslessMigration() {
+    fun themeCatalog_hasAll50UniqueManifestV3ThemesAndPassValidation() {
         val themes = ThemeCatalog.allThemes
-        assertEquals(30, themes.size)
-        assertEquals(30, themes.map { it.id }.toSet().size)
-        assertEquals((1..30).toSet(), themes.map { it.number }.toSet())
-        assertEquals(ThemePresetId.entries.toSet(), themes.map { it.id }.toSet())
+        val manifests = ThemeCatalog.allManifests
 
-        // Verify lossless migration for all 5 legacy Beta templates
+        assertEquals(50, themes.size)
+        assertEquals(50, manifests.size)
+        assertEquals((1..50).toSet(), themes.map { it.number }.toSet())
+        assertEquals(ThemePresetId.entries.toSet(), themes.map { it.id }.toSet())
+        assertEquals(50, manifests.map { it.slug }.toSet().size)
+        assertEquals(50, manifests.map { it.recipeId }.toSet().size)
+
+        manifests.forEach { manifest ->
+            val validation = ThemeManifestValidator.validate(manifest)
+            assertTrue(
+                "Manifest validation failed for ${manifest.slug}: ${validation.errors}",
+                validation.isValid
+            )
+        }
+    }
+
+    @Test
+    fun themeManifestValidator_rejectsInvalidHexBoundsAndMissingConfusables() {
+        val base = ThemeCatalog.manifest(ThemePresetId.MINIMALISM)
+        val badHex = base.copy(palette = base.palette.copy(primary = "not-a-color"))
+        assertFalse(ThemeManifestValidator.validate(badHex).isValid)
+
+        val badRadius = base.copy(geometry = base.geometry.copy(cornerRadiusPx = 99))
+        assertFalse(ThemeManifestValidator.validate(badRadius).isValid)
+
+        val badSpacing = base.copy(geometry = base.geometry.copy(fieldSpacingPx = 2))
+        assertFalse(ThemeManifestValidator.validate(badSpacing).isValid)
+
+        val badRoughness = base.copy(material = base.material.copy(roughness = 1.5f))
+        assertFalse(ThemeManifestValidator.validate(badRoughness).isValid)
+
+        val emptyConfusables = base.copy(avoidConfusables = emptyList())
+        assertFalse(ThemeManifestValidator.validate(emptyConfusables).isValid)
+    }
+
+    @Test
+    fun themeContrastGuard_computesWcagLuminanceRatioAndAutoSuggestions() {
+        val blackWhiteRatio = ThemeContrastGuard.contrastRatio("#000000", "#FFFFFF")
+        assertTrue(blackWhiteRatio >= 20.9)
+
+        assertEquals("#0F172A", ThemeContrastGuard.bestForegroundFor("#FFFFFF"))
+        assertEquals("#FFFFFF", ThemeContrastGuard.bestForegroundFor("#0F172A"))
+
+        val warningReport = ThemeContrastGuard.evaluate(
+            textHex = "#CCCCCC",
+            surfaceHex = "#FFFFFF",
+            primaryHex = "#0B4F6C",
+            isDark = false
+        )
+        assertTrue(warningReport.hasWarning)
+        assertFalse(warningReport.meetsAaNormalText)
+        assertEquals("#0F172A", warningReport.suggestedTextHex)
+
+        val okReport = ThemeContrastGuard.evaluate(
+            textHex = "#0F172A",
+            surfaceHex = "#FFFFFF",
+            primaryHex = "#0B4F6C",
+            isDark = false
+        )
+        assertFalse(okReport.hasWarning)
+        assertTrue(okReport.meetsAaNormalText)
+        assertTrue(okReport.meetsAaButtonText)
+    }
+
+    @Test
+    fun themeMigration_preservesLegacyTemplatesFlowModeAndColorReset() {
         assertEquals(ThemePresetId.MINIMALISM, ThemeMigration.presetForLegacy(FormTemplateType.MINIMAL))
         assertEquals(ThemePresetId.GLASSMORPHISM, ThemeMigration.presetForLegacy(FormTemplateType.GLASS))
         assertEquals(ThemePresetId.AURORA, ThemeMigration.presetForLegacy(FormTemplateType.GRADIENT))
         assertEquals(ThemePresetId.MINIMALISM, ThemeMigration.presetForLegacy(FormTemplateType.STEP_BY_STEP))
         assertEquals(ThemePresetId.EDITORIAL_MAGAZINE, ThemeMigration.presetForLegacy(FormTemplateType.EDITORIAL))
 
-        // STEP_BY_STEP separates flow mode from visual preset
         val legacyStep = FormThemeConfig(template = FormTemplateType.STEP_BY_STEP).migrated()
         assertEquals(ThemePresetId.MINIMALISM, legacyStep.presetId)
         assertEquals(FormFlowMode.STEP_BY_STEP, legacyStep.flowMode)
+        assertEquals(ThemeManifestV3.MANIFEST_VERSION, legacyStep.manifestVersion)
 
-        // Switching preset preserves flowMode without mutating navigation behavior
         val switched = legacyStep.withPreset(ThemePresetId.CYBERPUNK)
         assertEquals(ThemePresetId.CYBERPUNK, switched.presetId)
         assertEquals(FormFlowMode.STEP_BY_STEP, switched.flowMode)
 
-        // Reset colors restores active preset palette while keeping custom layout/flow
         val customized = switched.copy(useCustomColors = true, primaryColorHex = "#123456")
         val reset = customized.resetColorsOnly()
         assertFalse(reset.useCustomColors)
@@ -124,8 +186,18 @@ class FormStudioUnitTests {
     }
 
     @Test
-    fun renderer_unifiesEngineV2WithAll30ThemesAndAccessibleMarkup() {
-        assertEquals("2.0.0", FormHtmlRenderer.ENGINE_VERSION)
+    fun themeCatalog_bilingualNaturalSearchMatchesSynonyms() {
+        assertTrue(ThemeCatalog.search("شفاف").any { it.id == ThemePresetId.GLASSMORPHISM })
+        assertTrue(ThemeCatalog.search("فضاء").any { it.id == ThemePresetId.SPACE_GALAXY })
+        assertTrue(ThemeCatalog.search("فيزياء").any { it.id == ThemePresetId.PHYSICS_PLAYGROUND })
+        assertTrue(ThemeCatalog.search("بروتالي").any { it.id == ThemePresetId.NEO_BRUTALISM })
+        assertTrue(ThemeCatalog.search("pixel").any { it.id == ThemePresetId.RETRO_PIXEL_ART })
+    }
+
+    @Test
+    fun renderer_unifiesEngineV3WithAll50ThemesAndAccessibleMarkup() {
+        assertEquals("3.0.0", FormHtmlRenderer.ENGINE_VERSION)
+        assertEquals(3, FormHtmlRenderer.MANIFEST_VERSION)
 
         val schema = FormSchema(
             title = "اختبار </script><img src=x onerror=alert(1)>",
@@ -142,43 +214,58 @@ class FormStudioUnitTests {
             assertTrue("Missing preset in registry JSON: $presetId", registryJson.contains("\"${presetId.name}\":{"))
         }
 
-        // Script breakout escaping & title HTML escaping
+        // Script breakout escaping & Engine v3.0.0 markers
         assertFalse(previewHtml.contains("</script><img src=x"))
         assertTrue(previewHtml.contains("<\\/script>"))
-        assertTrue(previewHtml.contains("const FS_ENGINE_VERSION = '2.0.0';"))
-        assertTrue(previewHtml.contains("for=\"input_"))
-        assertTrue(previewHtml.contains("id=\"other_"))
-        assertTrue(previewHtml.contains("name=\""))
+        assertTrue(previewHtml.contains("data-fs-engine=\"3.0.0\""))
+        assertTrue(previewHtml.contains("data-fs-manifest=\"3\""))
+        assertTrue(previewHtml.contains("const FS_ENGINE_VERSION = '3.0.0';"))
+        assertTrue(previewHtml.contains("fieldset"))
+        assertTrue(previewHtml.contains("aria-describedby="))
         assertTrue(previewHtml.contains("prefers-reduced-motion"))
+        assertTrue(previewHtml.contains("answersOther"))
+        assertTrue(previewHtml.contains("uploadTokens"))
         assertTrue(previewHtml.contains("renderFormStudio"))
 
-        // Published Index.html must come from the exact same renderer engine
+        // Published Index.html must come from the exact same Engine v3.0.0 renderer
         val indexHtml = AppsScriptTemplates.indexHtml
-        assertTrue(indexHtml.contains("const FS_ENGINE_VERSION = '2.0.0';"))
+        assertTrue(indexHtml.contains("data-fs-engine=\"3.0.0\""))
+        assertTrue(indexHtml.contains("data-fs-manifest=\"3\""))
+        assertTrue(indexHtml.contains("const FS_ENGINE_VERSION = '3.0.0';"))
         assertTrue(indexHtml.contains("renderFormStudio"))
         assertTrue(indexHtml.contains("uploadAllowedFile"))
         assertTrue(indexHtml.contains("withFailureHandler"))
         assertTrue(indexHtml.contains("STEP_BY_STEP"))
+        assertTrue(indexHtml.contains("answersOther"))
+        assertTrue(indexHtml.contains("uploadTokens"))
         assertTrue(indexHtml.contains("safeHex"))
     }
 
     @Test
-    fun appsScriptKit_meetsStableV1ContractsAndP0Fixes() {
+    fun appsScriptKit_meetsEngineV3HardeningContracts() {
         val code = AppsScriptTemplates.codeGs
-        // P0 upload_status index [7] (not [8]) and EXPIRED exclusion
+        // Durable Idempotency sheet tab + minimal lock lifecycle
+        assertTrue(code.contains("ensureIdempotencySheet_"))
+        assertTrue(code.contains("Idempotency"))
+        // P0 upload_status index [7] + atomic reservation lifecycle
         assertTrue(code.contains("existingRows[i][7]"))
         assertFalse(code.contains("existingRows[i][8] !== 'DELETED'"))
+        assertTrue(code.contains("RESERVED"))
+        assertTrue(code.contains("PENDING"))
+        assertTrue(code.contains("LINKED"))
         assertTrue(code.contains("EXPIRED"))
-        // Upload caps, magic MIME verification, daily cleanup trigger
-        assertTrue(code.contains("MAX_TOTAL_UPLOAD_BYTES_PER_SUBMISSION"))
+        assertTrue(code.contains("DELETED"))
+        // Opaque upload_token verification & blocked double extension & real date check
+        assertTrue(code.contains("upload_token"))
+        assertTrue(code.contains("hasDoubleBlockedExtension_"))
+        assertTrue(code.contains("isValidCalendarDate_"))
         assertTrue(code.contains("verifyMagicMime_"))
+        // Decoupled Other answers + revisions + rollback + daily cleanup trigger + formula-safe UTF-8 BOM CSV
+        assertTrue(code.contains("answers_other_json"))
+        assertTrue(code.contains("listRevisions_"))
+        assertTrue(code.contains("rollbackRevision_"))
         assertTrue(code.contains("cleanupPendingUploads"))
         assertTrue(code.contains("ensureCleanupTrigger_"))
-        // Validation & pagination & formula sanitization & UTF-8 BOM CSV
-        assertTrue(code.contains("allowOtherOption"))
-        assertTrue(code.contains("allowDecimal"))
-        assertTrue(code.contains("DATE_TIME"))
-        assertTrue(code.contains("responses: responses"))
         assertTrue(code.contains("sanitizeCell_"))
         assertTrue(code.contains("exportFormCsv_"))
         assertTrue(code.contains("\\uFEFF"))

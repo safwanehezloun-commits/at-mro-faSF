@@ -19,10 +19,11 @@ enum class FormTemplateType(
 }
 
 /**
- * Complete 30-theme catalog IDs required by FormStudio Stable v1.0.
+ * Complete 50-theme catalog IDs required by FormStudio Ultimate Stable v1.0 (Engine v3.0.0).
  * ThemePresetId controls presentation ONLY and never mutates FormSchema question semantics.
  */
 enum class ThemePresetId {
+    // 1–30 (Upgraded v3 manifests preserving Beta/v2 IDs)
     TERMINAL_CLI,
     MINIMALISM,
     GLASSMORPHISM,
@@ -52,7 +53,29 @@ enum class ThemePresetId {
     VOXEL,
     PARALLAX_DEPTH,
     IMMERSIVE_WEBGL,
-    INFLATED_3D
+    INFLATED_3D,
+
+    // 31–50 (New distinct 3D, Material & Interactive themes)
+    WIREFRAME,
+    PARTICLES,
+    PAPER_CUT,
+    ORIGAMI,
+    TOON_SHADING,
+    PHOTOREALISTIC,
+    FLOATING_OBJECTS,
+    EXPLODED_VIEW,
+    SCROLLYTELLING_3D,
+    PRODUCT_VIEWER_3D,
+    ROOM_DIORAMA,
+    SPACE_GALAXY,
+    SYNTHWAVE_GRID,
+    TYPOGRAPHY_3D,
+    METABALLS,
+    FROSTED_PLASTIC,
+    CRYSTAL,
+    RETRO_PS1,
+    PHYSICS_PLAYGROUND,
+    FLUID_SIMULATION
 }
 
 enum class ThemeCategory(val labelAr: String, val labelEn: String) {
@@ -127,7 +150,7 @@ data class ThemeTokens(
     val effect: ThemeEffectType = ThemeEffectType.NONE,
     val layoutPreset: FormLayoutPreset = FormLayoutPreset.LAYOUT_STANDARD,
     val shadowCss: String = "0 4px 16px rgba(15,23,42,0.08)",
-    val patternCss: String = "none",
+    val recipeId: SceneRecipeId = SceneRecipeId.SILENT_GALLERY,
     val fallbackNoteAr: String? = null
 )
 
@@ -139,18 +162,21 @@ data class ThemePreset(
     val bestForAr: String,
     val identityAr: String,
     val category: ThemeCategory,
-    val tokens: ThemeTokens
+    val tokens: ThemeTokens,
+    val manifest: ThemeManifestV3
 )
 
 /**
  * Backwards-compatible theme configuration stored inside FormSchema JSON.
- * Existing Beta schemas deserialize cleanly and migrate seamlessly via [resolvedPresetId] & [resolvedFlowMode].
+ * Supports Beta v1 (`template`), Stable v2 (`presetId`), and Ultimate v3 (`manifestVersion`, `qualityTier`).
  */
 data class FormThemeConfig(
     val template: FormTemplateType = FormTemplateType.MINIMAL,
     val presetId: ThemePresetId? = null,
+    val manifestVersion: Int = ThemeManifestV3.MANIFEST_VERSION,
     val flowMode: FormFlowMode? = null,
     val layoutPreset: FormLayoutPreset? = null,
+    val qualityTier: ThemeQualityTier = ThemeQualityTier.AUTO,
     val useCustomColors: Boolean = false,
     val primaryColorHex: String = "#0B4F6C",
     val secondaryColorHex: String = "#0D9488",
@@ -178,9 +204,6 @@ data class FormThemeConfig(
     val resolvedLayoutPreset: FormLayoutPreset
         get() = layoutPreset ?: ThemeCatalog.get(resolvedPresetId).tokens.layoutPreset
 
-    /**
-     * Produces the effective tokens merging the chosen preset with any user color overrides.
-     */
     fun effectiveTokens(): ThemeTokens {
         val base = ThemeCatalog.get(resolvedPresetId).tokens
         return if (useCustomColors) {
@@ -209,13 +232,14 @@ data class FormThemeConfig(
     }
 
     /**
-     * Applies a new visual preset WITHOUT altering flowMode or question data.
+     * Applies a new visual preset WITHOUT altering flowMode or question semantics.
      */
     fun withPreset(newPresetId: ThemePresetId): FormThemeConfig {
         val preset = ThemeCatalog.get(newPresetId)
         val t = preset.tokens
         return copy(
             presetId = newPresetId,
+            manifestVersion = ThemeManifestV3.MANIFEST_VERSION,
             template = ThemeMigration.legacyForPreset(newPresetId),
             flowMode = resolvedFlowMode,
             layoutPreset = t.layoutPreset,
@@ -234,9 +258,6 @@ data class FormThemeConfig(
         )
     }
 
-    /**
-     * Resets only colors back to the active preset defaults.
-     */
     fun resetColorsOnly(): FormThemeConfig {
         val t = ThemeCatalog.get(resolvedPresetId).tokens
         return copy(
@@ -252,15 +273,13 @@ data class FormThemeConfig(
         )
     }
 
-    /**
-     * Migrates a legacy Beta FormThemeConfig cleanly into explicit presetId + flowMode fields.
-     */
     fun migrated(): FormThemeConfig {
         val pid = resolvedPresetId
         val fm = resolvedFlowMode
         val legacyCustom = presetId == null && template == FormTemplateType.GRADIENT
         return copy(
             presetId = pid,
+            manifestVersion = ThemeManifestV3.MANIFEST_VERSION,
             flowMode = fm,
             useCustomColors = useCustomColors || legacyCustom
         )
@@ -280,9 +299,10 @@ object ThemeMigration {
         if (legacy == FormTemplateType.STEP_BY_STEP) FormFlowMode.STEP_BY_STEP else FormFlowMode.ALL_AT_ONCE
 
     fun legacyForPreset(presetId: ThemePresetId): FormTemplateType = when (presetId) {
-        ThemePresetId.GLASSMORPHISM, ThemePresetId.GLASS_3D -> FormTemplateType.GLASS
+        ThemePresetId.GLASSMORPHISM, ThemePresetId.GLASS_3D, ThemePresetId.FROSTED_PLASTIC -> FormTemplateType.GLASS
         ThemePresetId.AURORA, ThemePresetId.CYBERPUNK, ThemePresetId.VAPORWAVE,
-        ThemePresetId.HOLOGRAPHIC, ThemePresetId.Y2K -> FormTemplateType.GRADIENT
+        ThemePresetId.SYNTHWAVE_GRID, ThemePresetId.HOLOGRAPHIC, ThemePresetId.Y2K,
+        ThemePresetId.SPACE_GALAXY, ThemePresetId.FLUID_SIMULATION -> FormTemplateType.GRADIENT
         ThemePresetId.EDITORIAL_MAGAZINE, ThemePresetId.SWISS_STYLE, ThemePresetId.ART_DECO -> FormTemplateType.EDITORIAL
         else -> FormTemplateType.MINIMAL
     }

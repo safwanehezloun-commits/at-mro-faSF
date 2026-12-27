@@ -1,11 +1,18 @@
 package com.example.ui.screens
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -19,7 +26,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -30,9 +39,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -46,6 +57,9 @@ import com.example.domain.model.ThemePresetId
 import com.example.ui.components.FormStudioTopBar
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
+// 0 means fill available width; positive values test fixed responsive breakpoints
+private val VIEWPORT_WIDTHS_DP = listOf(0, 320, 360, 430, 768, 1024)
+
 @Composable
 fun PreviewScreen(
     schema: FormSchema,
@@ -57,12 +71,38 @@ fun PreviewScreen(
 ) {
     val context = LocalContext.current
     var showHtmlDialog by remember { mutableStateOf(false) }
+    var selectedViewportWidth by remember { mutableIntStateOf(0) }
+
+    val exportHtmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/html")
+    ) { uri ->
+        if (uri != null) {
+            val html = FormHtmlRenderer.renderPreviewHtml(schema, isPreviewMode = true)
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(html) }
+            }.onSuccess {
+                Toast.makeText(context, "تم حفظ ملف HTML بنجاح — افتحه في Chrome للمعاينة الكاملة", Toast.LENGTH_LONG).show()
+            }.onFailure {
+                Toast.makeText(context, "تعذر حفظ ملف HTML", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val safeFileBase = remember(schema.formId) {
+        schema.formId.ifBlank { "form" }.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         FormStudioTopBar(
             title = "معاينة تفاعلية",
             onBack = onBack,
             actions = {
+                IconButton(
+                    onClick = { exportHtmlLauncher.launch("${safeFileBase}_preview.html") },
+                    modifier = Modifier.testTag("preview_export_html_button")
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = "حفظ ملف HTML للمتصفح")
+                }
                 IconButton(
                     onClick = { showHtmlDialog = true },
                     modifier = Modifier.testTag("preview_html_button")
@@ -80,7 +120,7 @@ fun PreviewScreen(
 
         workflowHeader?.invoke()
 
-        // Quick 30-theme switcher + FlowMode toggle
+        // Responsive viewport bar + FlowMode toggle + 50-theme quick switcher
         Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 1.dp) {
             Column {
                 LazyRow(
@@ -104,13 +144,61 @@ fun PreviewScreen(
                         )
                     }
                 }
+
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(VIEWPORT_WIDTHS_DP) { widthDp ->
+                        val label = if (widthDp == 0) "ملاءمة الشاشة" else "${widthDp}px"
+                        FilterChip(
+                            selected = selectedViewportWidth == widthDp,
+                            onClick = { selectedViewportWidth = widthDp },
+                            leadingIcon = if (widthDp == 0) {
+                                { Icon(Icons.Filled.Smartphone, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("preview_viewport_$widthDp")
+                        )
+                    }
+                }
             }
         }
 
-        NativeInteractiveFormPreview(
-            schema = schema,
-            modifier = Modifier.fillMaxSize().weight(1f)
-        )
+        // Safe native Compose interactive preview (zero Chromium WebView renderer crash risk)
+        if (selectedViewportWidth == 0) {
+            NativeInteractiveFormPreview(
+                schema = schema,
+                modifier = Modifier.fillMaxSize().weight(1f)
+            )
+        } else {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(selectedViewportWidth.dp)
+                        .fillMaxHeight()
+                        .padding(vertical = 8.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        NativeInteractiveFormPreview(
+                            schema = schema,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            }
+        }
     }
 
     if (showHtmlDialog) {
@@ -121,7 +209,7 @@ fun PreviewScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "نفس المحرك المستخدم حرفيًا داخل Apps Script Index.html لضمان تطابق المعاينة مع الصفحة المنشورة.",
+                        text = "المعاينة داخل التطبيق تعمل بالمحرك الأصلي الآمن لتجنب انهيار Chromium WebView على بعض الأجهزة والمحاكيات. احفظ ملف HTML أو شاركه لفتحه في Chrome بكامل مؤثرات Engine v${FormHtmlRenderer.ENGINE_VERSION} المطابقة للصفحة المنشورة.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -132,7 +220,7 @@ fun PreviewScreen(
                         modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
                     ) {
                         Text(
-                            text = generatedHtml.take(3500) + if (generatedHtml.length > 3500) "\n\n... (اضغط نسخ للحصول على الكود كاملًا)" else "",
+                            text = generatedHtml.take(3500) + if (generatedHtml.length > 3500) "\n\n... (اضغط حفظ أو نسخ للحصول على الكود كاملًا)" else "",
                             fontFamily = JetBrainsMonoFontFamily,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier
@@ -144,6 +232,11 @@ fun PreviewScreen(
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { exportHtmlLauncher.launch("${safeFileBase}_preview.html") }) {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("حفظ")
+                    }
                     TextButton(onClick = { ShareUtils.shareText(context, "${schema.title}.html", generatedHtml) }) {
                         Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))

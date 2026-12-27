@@ -155,6 +155,28 @@ class AppsScriptClient {
         }
     }
 
+    suspend fun rollbackRevision(
+        gasWebAppUrl: String,
+        adminToken: String,
+        formId: String,
+        targetVersion: Int
+    ): BackendResult<Int> = withContext(Dispatchers.IO) {
+        val check = UrlSecurity.validateAppsScriptUrl(gasWebAppUrl)
+        if (check is UrlSecurity.UrlValidation.Invalid) return@withContext BackendResult.Err(check.reasonAr, "INVALID_URL")
+        if (targetVersion < 1) return@withContext BackendResult.Err("رقم الإصدار غير صالح.", "INVALID_VERSION")
+
+        val payload = JSONObject()
+            .put("action", "rollback")
+            .put("adminToken", adminToken)
+            .put("formId", formId)
+            .put("targetVersion", targetVersion)
+
+        when (val res = executePost((check as UrlSecurity.UrlValidation.Valid).normalizedUrl, payload)) {
+            is BackendResult.Err -> res
+            is BackendResult.Ok -> BackendResult.Ok(res.data.optInt("schemaVersion", targetVersion))
+        }
+    }
+
     suspend fun fetchFormStats(
         gasWebAppUrl: String,
         adminToken: String,

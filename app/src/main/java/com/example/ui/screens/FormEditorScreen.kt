@@ -18,9 +18,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
@@ -70,6 +73,11 @@ fun FormEditorScreen(
     onOpenPreview: () -> Unit,
     onOpenPublish: () -> Unit,
     onBack: () -> Unit,
+    canUndo: Boolean = false,
+    canRedo: Boolean = false,
+    autosaveLabel: String = "محفوظ تلقائيًا",
+    onUndo: () -> Unit = {},
+    onRedo: () -> Unit = {},
     workflowHeader: (@Composable () -> Unit)? = null
 ) {
     var editingQuestion by remember { mutableStateOf<FormQuestion?>(null) }
@@ -80,6 +88,20 @@ fun FormEditorScreen(
             title = "محرر النموذج",
             onBack = onBack,
             actions = {
+                IconButton(
+                    onClick = onUndo,
+                    enabled = canUndo,
+                    modifier = Modifier.testTag("editor_undo_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "تراجع")
+                }
+                IconButton(
+                    onClick = onRedo,
+                    enabled = canRedo,
+                    modifier = Modifier.testTag("editor_redo_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "إعادة")
+                }
                 IconButton(
                     onClick = { showJsonDialog = true },
                     modifier = Modifier.testTag("editor_json_button")
@@ -116,6 +138,34 @@ fun FormEditorScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "بيانات النموذج الأساسية",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = Color(0xFF059669),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = autosaveLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF059669),
+                                    modifier = Modifier.testTag("editor_autosave_label")
+                                )
+                            }
+                        }
                         OutlinedTextField(
                             value = schema.title,
                             onValueChange = { txt -> onUpdateSchema { it.copy(title = txt) } },
