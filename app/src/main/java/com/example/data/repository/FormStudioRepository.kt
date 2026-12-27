@@ -6,6 +6,7 @@ import com.example.data.local.AuditLogEntity
 import com.example.data.local.FormProjectDao
 import com.example.data.local.FormProjectEntity
 import com.example.data.local.SettingsDataStore
+import com.example.data.local.ThemeModePreference
 import com.example.data.remote.AppsScriptClient
 import com.example.data.remote.BackendResult
 import com.example.data.remote.FormStatsData
@@ -18,6 +19,11 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+
+sealed interface SchemaLoadResult {
+    data class Success(val schema: FormSchema) : SchemaLoadResult
+    data class Corrupted(val rawJson: String, val errorMessage: String) : SchemaLoadResult
+}
 
 class FormStudioRepository(
     private val projectDao: FormProjectDao,
@@ -38,8 +44,18 @@ class FormStudioRepository(
 
     fun serializeSchema(schema: FormSchema): String = schemaAdapter.toJson(schema)
 
-    fun deserializeSchema(json: String): FormSchema? =
-        runCatching { schemaAdapter.fromJson(json) }.getOrNull()
+    /**
+     * Never silently replaces corrupt JSON with an empty FormSchema (Audit #10).
+     */
+    fun loadSchemaSafely(json: String): SchemaLoadResult {
+        return try {
+            val parsed = schemaAdapter.fromJson(json)
+            if (parsed != null) SchemaLoadResult.Success(parsed)
+            else SchemaLoadResult.Corrupted(json, "تعذر قراءة بنية النموذج (JSON فارغ أو غير صالح).")
+        } catch (e: Exception) {
+            SchemaLoadResult.Corrupted(json, e.localizedMessage ?: "خطأ في فك ترميز بنية JSON.")
+        }
+    }
 
     suspend fun getProject(formId: String): FormProjectEntity? = projectDao.getProjectById(formId)
 
@@ -71,11 +87,12 @@ class FormStudioRepository(
 
     suspend fun deleteProject(formId: String) {
         projectDao.deleteById(formId)
-        logEvent(formId, "DELETE", "SUCCESS", "تم حذف المشروع محليًا.")
+        logEvent(formId, "DELETE", "SUCCESS", "تم حذف المشروع محليًا فقط (النسخة السحابية لم تُحذف).")
     }
 
     suspend fun importGoogleForm(url: String): ImportResult {
-        val result = parser.importFromUrl(url)
+        val cfg = settings.first()
+        val result = parser.importFromUrl(url, defaultFilePolicy = cfg.buildDefaultFilePolicy())
         when (result) {
             is ImportResult.Success -> {
                 logEvent(
@@ -95,7 +112,7 @@ class FormStudioRepository(
     suspend fun publishProject(schema: FormSchema): BackendResult<FormProjectEntity> {
         val cfg = settings.first()
         if (!cfg.isBackendConfigured) {
-            return BackendResult.Err("يرجى إعداد رابط Apps Script ورمز ADMIN_TOKEN في شاشة الإعدادات قبل النشر.")
+            return BackendResult.Err("يرجى إعداد رابط Apps Script ورمز ADMIN_TOKEN في شاشة الإعدادات قبل النشر.", "AUTH_MISSING")
         }
 
         val json = serializeSchema(schema)
@@ -109,12 +126,11 @@ class FormStudioRepository(
 
         return when (publishRes) {
             is BackendResult.Err -> {
-                logEvent(schema.formId, "PUBLISH", "ERROR", publishRes.messageAr)
+                logEvent(schema.formId, "PUBLISH", "ERROR", "[${publishRes.code}] ${publishRes.messageAr}")
                 publishRes
             }
             is BackendResult.Ok -> {
                 val existing = projectDao.getProjectById(schema.formId)
-                // Shorten via is.gd ONLY once if not already cached (PDF Section 8.2)
                 val cachedShort = existing?.publishedShortUrl
                 val shortUrl = if (!cachedShort.isNullOrBlank()) {
                     cachedShort
@@ -138,8 +154,8 @@ class FormStudioRepository(
                     sourceUrl = schema.sourceUrl ?: existing?.sourceUrl,
                     publishedLongUrl = publishRes.data.longUrl,
                     publishedShortUrl = shortUrl,
-                    responseSheetUrl = publishRes.data.responseSheetUrl.ifBlank { existing?.responseSheetUrl },
-                    driveFolderUrl = publishRes.data.driveFolderUrl.ifBlank { existing?.driveFolderUrl },
+                    responseSheetUrl = publishRes.data.responseSheetUrl,
+                    driveFolderUrl = publishRes.data.driveFolderUrl,
                     responseCount = existing?.responseCount ?: 0,
                     lastSubmissionAt = existing?.lastSubmissionAt,
                     questionCount = schema.questions.size,
@@ -154,15 +170,19 @@ class FormStudioRepository(
         }
     }
 
+    /**
+     * Never silently updates local publish status without cloud confirmation (Audit S22).
+     */
     suspend fun togglePauseStatus(project: FormProjectEntity): BackendResult<FormProjectEntity> {
         val cfg = settings.first()
+        if (!cfg.isBackendConfigured) {
+            return BackendResult.Err("تعذر تغيير الحالة السحابية: إعدادات Apps Script غير مكتملة.", "AUTH_MISSING")
+        }
         val targetStatus = if (project.status == FormStatus.PUBLISHED.name) FormStatus.PAUSED.name else FormStatus.PUBLISHED.name
-        if (cfg.isBackendConfigured) {
-            val res = appsScriptClient.setFormStatus(cfg.gasWebAppUrl, cfg.adminToken, project.formId, targetStatus)
-            if (res is BackendResult.Err) {
-                logEvent(project.formId, "UNPUBLISH", "ERROR", res.messageAr)
-                return res
-            }
+        val res = appsScriptClient.setFormStatus(cfg.gasWebAppUrl, cfg.adminToken, project.formId, targetStatus)
+        if (res is BackendResult.Err) {
+            logEvent(project.formId, "UNPUBLISH", "ERROR", "[${res.code}] ${res.messageAr}")
+            return res
         }
         val updated = project.copy(status = targetStatus, updatedAt = System.currentTimeMillis())
         projectDao.upsertProject(updated)
@@ -170,17 +190,17 @@ class FormStudioRepository(
             project.formId,
             if (targetStatus == FormStatus.PAUSED.name) "UNPUBLISH" else "PUBLISH",
             "SUCCESS",
-            if (targetStatus == FormStatus.PAUSED.name) "تم إيقاف استقبال الردود مؤقتًا." else "تم إعادة تفعيل النموذج."
+            if (targetStatus == FormStatus.PAUSED.name) "تم إيقاف استقبال الردود على الخادم." else "تم إعادة تفعيل النموذج على الخادم."
         )
         return BackendResult.Ok(updated)
     }
 
-    suspend fun refreshStats(project: FormProjectEntity): BackendResult<FormStatsData> {
+    suspend fun refreshStats(project: FormProjectEntity, page: Int = 1, pageSize: Int = 25): BackendResult<FormStatsData> {
         val cfg = settings.first()
         if (!cfg.isBackendConfigured) {
-            return BackendResult.Err("اضبط إعدادات Google Apps Script لعرض الردود المباشرة.")
+            return BackendResult.Err("اضبط إعدادات Google Apps Script لعرض الردود المباشرة.", "AUTH_MISSING")
         }
-        val res = appsScriptClient.fetchFormStats(cfg.gasWebAppUrl, cfg.adminToken, project.formId)
+        val res = appsScriptClient.fetchFormStats(cfg.gasWebAppUrl, cfg.adminToken, project.formId, page, pageSize)
         if (res is BackendResult.Ok) {
             projectDao.upsertProject(
                 project.copy(
@@ -189,6 +209,21 @@ class FormStudioRepository(
                 )
             )
         }
+        return res
+    }
+
+    suspend fun exportCsv(project: FormProjectEntity): BackendResult<String> {
+        val cfg = settings.first()
+        if (!cfg.isBackendConfigured) {
+            return BackendResult.Err("اضبط إعدادات Google Apps Script لتصدير CSV.", "AUTH_MISSING")
+        }
+        val res = appsScriptClient.exportCsv(cfg.gasWebAppUrl, cfg.adminToken, project.formId)
+        logEvent(
+            project.formId,
+            "EXPORT",
+            if (res is BackendResult.Ok) "SUCCESS" else "ERROR",
+            if (res is BackendResult.Ok) "تم تصدير الردود بصيغة CSV بأمان." else "فشل تصدير CSV."
+        )
         return res
     }
 
@@ -213,9 +248,10 @@ class FormStudioRepository(
         maxFiles: Int,
         maxFileMb: Int,
         allowedExts: String,
-        uiDirection: LayoutDirectionMode
+        uiDirection: LayoutDirectionMode,
+        themeMode: ThemeModePreference
     ) {
-        settingsStore.updatePreferences(shortUrlEnabled, maxFiles, maxFileMb, allowedExts, uiDirection)
+        settingsStore.updatePreferences(shortUrlEnabled, maxFiles, maxFileMb, allowedExts, uiDirection, themeMode)
     }
 
     suspend fun clearAuditLogs() = auditLogDao.clearAll()

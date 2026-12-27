@@ -541,7 +541,7 @@ ${if (isPreviewMode) """<div class="preview-banner">$previewBannerText</div>""" 
                     append("""<label class="opt-row"><input type="radio" name="q_$safeId" value="${UrlSecurity.escapeHtml(opt.label)}"><span>${UrlSecurity.escapeHtml(opt.label)}</span></label>""")
                 }
                 if (q.allowOtherOption) {
-                    append("""<label class="opt-row"><input type="radio" name="q_$safeId" value="__OTHER__"><span>${if (isRtl) "أخرى..." else "Other..."}</span></label>""")
+                    append("""<label class="opt-row"><input type="radio" name="q_$safeId" value="__OTHER__"><span>${if (isRtl) "أخرى:" else "Other:"}</span><input type="text" id="other_$safeId" placeholder="..."></label>""")
                 }
             }
             QuestionType.CHECKBOXES -> buildString {
@@ -549,7 +549,7 @@ ${if (isPreviewMode) """<div class="preview-banner">$previewBannerText</div>""" 
                     append("""<label class="opt-row"><input type="checkbox" name="q_$safeId" value="${UrlSecurity.escapeHtml(opt.label)}"><span>${UrlSecurity.escapeHtml(opt.label)}</span></label>""")
                 }
                 if (q.allowOtherOption) {
-                    append("""<label class="opt-row"><input type="checkbox" name="q_$safeId" value="__OTHER__"><span>${if (isRtl) "أخرى..." else "Other..."}</span></label>""")
+                    append("""<label class="opt-row"><input type="checkbox" name="q_$safeId" value="__OTHER__"><span>${if (isRtl) "أخرى:" else "Other:"}</span><input type="text" id="other_$safeId" placeholder="..."></label>""")
                 }
             }
             QuestionType.DROPDOWN -> buildString {
@@ -575,7 +575,7 @@ ${if (isPreviewMode) """<div class="preview-banner">$previewBannerText</div>""" 
                 val acceptAttr = q.filePolicy.allowedExtensions.joinToString(",") { ".${it.lowercase()}" }
                 """
                 <div class="file-box">
-                  <input type="file" id="input_$safeId" data-qid="$safeId" data-exts="${UrlSecurity.escapeHtml(q.filePolicy.allowedExtensions.joinToString(","))}" data-maxfiles="${q.filePolicy.maxFiles}" data-maxmb="${q.filePolicy.maxFileSizeMb}" accept="${UrlSecurity.escapeHtml(acceptAttr)}" ${if (q.filePolicy.maxFiles > 1) "multiple" else ""}>
+                  <input type="file" id="input_$safeId" name="$safeId" data-qid="$safeId" data-exts="${UrlSecurity.escapeHtml(q.filePolicy.allowedExtensions.joinToString(","))}" data-maxfiles="${q.filePolicy.maxFiles}" data-maxmb="${q.filePolicy.maxFileSizeMb}" accept="${UrlSecurity.escapeHtml(acceptAttr)}" ${if (q.filePolicy.maxFiles > 1) "multiple" else ""}>
                   <div class="file-meta">${if (isRtl) "الحد الأقصى:" else "Max:"} ${q.filePolicy.maxFiles} ${if (isRtl) "ملفات،" else "files,"} ${q.filePolicy.maxFileSizeMb} MB | $exts</div>
                   <div class="file-list" id="files_$safeId"></div>
                 </div>
@@ -589,7 +589,7 @@ ${if (isPreviewMode) """<div class="preview-banner">$previewBannerText</div>""" 
 
         return """
         <div class="q-card step-item" data-qid="$safeId" data-qtype="${q.type.name}" data-required="${q.required}" data-minchoices="$minChoices" data-maxchoices="$maxChoices">
-          <label class="q-label">${if (isStepMode) "${index + 1}. " else ""}$safeTitle$reqStar</label>
+          <label class="q-label" for="input_$safeId">${if (isStepMode) "${index + 1}. " else ""}$safeTitle$reqStar</label>
           ${if (safeDesc.isNotBlank()) """<div class="q-desc">$safeDesc</div>""" else ""}
           $warnHtml
           $inputHtml

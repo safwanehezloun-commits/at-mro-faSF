@@ -27,12 +27,17 @@ data class RemoteUploadItem(
     val mimeType: String,
     val sizeBytes: Long,
     val driveUrl: String,
-    val uploadedAt: String
+    val uploadedAt: String,
+    val uploadStatus: String = "LINKED"
 )
 
 data class FormStatsData(
     val formId: String,
     val responseCount: Int,
+    val totalUploads: Int,
+    val page: Int,
+    val pageSize: Int,
+    val hasMoreUploads: Boolean,
     val lastSubmissionAt: String?,
     val uploads: List<RemoteUploadItem>,
     val csvPreview: String?
@@ -40,7 +45,7 @@ data class FormStatsData(
 
 sealed interface BackendResult<out T> {
     data class Ok<T>(val data: T) : BackendResult<T>
-    data class Err(val messageAr: String) : BackendResult<Nothing>
+    data class Err(val messageAr: String, val code: String = "UNKNOWN") : BackendResult<Nothing>
 }
 
 class AppsScriptClient {
@@ -54,8 +59,8 @@ class AppsScriptClient {
 
     suspend fun ping(gasWebAppUrl: String, adminToken: String): BackendResult<String> = withContext(Dispatchers.IO) {
         val check = UrlSecurity.validateAppsScriptUrl(gasWebAppUrl)
-        if (check is UrlSecurity.UrlValidation.Invalid) return@withContext BackendResult.Err(check.reasonAr)
-        if (adminToken.isBlank()) return@withContext BackendResult.Err("يرجى إدخال رمز الإدارة ADMIN_TOKEN.")
+        if (check is UrlSecurity.UrlValidation.Invalid) return@withContext BackendResult.Err(check.reasonAr, "INVALID_URL")
+        if (adminToken.isBlank()) return@withContext BackendResult.Err("يرجى إدخال رمز الإدارة ADMIN_TOKEN.", "AUTH_MISSING")
 
         val payload = JSONObject()
             .put("action", "ping")
@@ -78,8 +83,8 @@ class AppsScriptClient {
         schemaJson: String
     ): BackendResult<PublishResponseData> = withContext(Dispatchers.IO) {
         val check = UrlSecurity.validateAppsScriptUrl(gasWebAppUrl)
-        if (check is UrlSecurity.UrlValidation.Invalid) return@withContext BackendResult.Err(check.reasonAr)
-        if (adminToken.isBlank()) return@withContext BackendResult.Err("رمز الإدارة ADMIN_TOKEN غير مهيّأ في الإعدادات.")
+        if (check is UrlSecurity.UrlValidation.Invalid) return@withContext BackendResult.Err(check.reasonAr, "INVALID_URL")
+        if (adminToken.isBlank()) return@withContext BackendResult.Err("رمز الإدارة ADMIN_TOKEN غير مهيّأ في الإعدادات.", "AUTH_MISSING")
 
         val payload = JSONObject()
             .put("action", "publish")
@@ -92,13 +97,22 @@ class AppsScriptClient {
             is BackendResult.Err -> res
             is BackendResult.Ok -> {
                 val d = res.data
-                val longUrl = d.optString("longUrl", "").ifBlank { "${gasWebAppUrl.trim()}?f=$formId" }
+                val returnedId = d.optString("formId", "").ifBlank { formId }
+                val longUrl = d.optString("longUrl", "").ifBlank { "${gasWebAppUrl.trim()}?f=$returnedId" }
+                val sheetUrl = d.optString("responseSheetUrl", "")
+                val folderUrl = d.optString("driveFolderUrl", "")
+                if (sheetUrl.isBlank() || folderUrl.isBlank()) {
+                    return@withContext BackendResult.Err(
+                        "رد الخادم غير مكتمل (ينقص رابط Sheet أو مجلد Drive). تأكد من تحديث Code.gs للإصدار المستقر.",
+                        "INVALID_CONTRACT"
+                    )
+                }
                 BackendResult.Ok(
                     PublishResponseData(
-                        formId = d.optString("formId", formId),
+                        formId = returnedId,
                         longUrl = longUrl,
-                        responseSheetUrl = d.optString("responseSheetUrl", ""),
-                        driveFolderUrl = d.optString("driveFolderUrl", ""),
+                        responseSheetUrl = sheetUrl,
+                        driveFolderUrl = folderUrl,
                         schemaVersion = d.optInt("schemaVersion", 1)
                     )
                 )
@@ -112,8 +126,11 @@ class AppsScriptClient {
         formId: String,
         status: String
     ): BackendResult<String> = withContext(Dispatchers.IO) {
+        if (status !in setOf("DRAFT", "PUBLISHED", "PAUSED")) {
+            return@withContext BackendResult.Err("حالة النموذج غير صالحة.", "INVALID_STATUS")
+        }
         val check = UrlSecurity.validateAppsScriptUrl(gasWebAppUrl)
-        if (check is UrlSecurity.UrlValidation.Invalid) return@withContext BackendResult.Err(check.reasonAr)
+        if (check is UrlSecurity.UrlValidation.Invalid) return@withContext BackendResult.Err(check.reasonAr, "INVALID_URL")
 
         val payload = JSONObject()
             .put("action", "setStatus")
@@ -130,15 +147,19 @@ class AppsScriptClient {
     suspend fun fetchFormStats(
         gasWebAppUrl: String,
         adminToken: String,
-        formId: String
+        formId: String,
+        page: Int = 1,
+        pageSize: Int = 25
     ): BackendResult<FormStatsData> = withContext(Dispatchers.IO) {
         val check = UrlSecurity.validateAppsScriptUrl(gasWebAppUrl)
-        if (check is UrlSecurity.UrlValidation.Invalid) return@withContext BackendResult.Err(check.reasonAr)
+        if (check is UrlSecurity.UrlValidation.Invalid) return@withContext BackendResult.Err(check.reasonAr, "INVALID_URL")
 
         val payload = JSONObject()
             .put("action", "stats")
             .put("adminToken", adminToken)
             .put("formId", formId)
+            .put("page", page.coerceAtLeast(1))
+            .put("pageSize", pageSize.coerceIn(1, 100))
 
         when (val res = executePost((check as UrlSecurity.UrlValidation.Valid).normalizedUrl, payload)) {
             is BackendResult.Err -> res
@@ -156,15 +177,23 @@ class AppsScriptClient {
                                 mimeType = u.optString("mime_type"),
                                 sizeBytes = u.optLong("size_bytes", 0L),
                                 driveUrl = u.optString("drive_url"),
-                                uploadedAt = u.optString("uploaded_at")
+                                uploadedAt = u.optString("uploaded_at"),
+                                uploadStatus = u.optString("upload_status", "LINKED")
                             )
                         )
                     }
                 }
+                val totalUploads = d.optInt("totalUploads", uploads.size)
+                val safePage = d.optInt("page", page)
+                val safeSize = d.optInt("pageSize", pageSize)
                 BackendResult.Ok(
                     FormStatsData(
                         formId = formId,
                         responseCount = d.optInt("responseCount", 0),
+                        totalUploads = totalUploads,
+                        page = safePage,
+                        pageSize = safeSize,
+                        hasMoreUploads = safePage * safeSize < totalUploads,
                         lastSubmissionAt = d.optString("lastSubmissionAt").takeIf { it.isNotBlank() && it != "null" },
                         uploads = uploads,
                         csvPreview = d.optString("csv").takeIf { it.isNotBlank() && it != "null" }
@@ -174,9 +203,31 @@ class AppsScriptClient {
         }
     }
 
+    suspend fun exportCsv(
+        gasWebAppUrl: String,
+        adminToken: String,
+        formId: String
+    ): BackendResult<String> = withContext(Dispatchers.IO) {
+        val check = UrlSecurity.validateAppsScriptUrl(gasWebAppUrl)
+        if (check is UrlSecurity.UrlValidation.Invalid) return@withContext BackendResult.Err(check.reasonAr, "INVALID_URL")
+
+        val payload = JSONObject()
+            .put("action", "exportCsv")
+            .put("adminToken", adminToken)
+            .put("formId", formId)
+
+        when (val res = executePost((check as UrlSecurity.UrlValidation.Valid).normalizedUrl, payload)) {
+            is BackendResult.Err -> res
+            is BackendResult.Ok -> {
+                val csv = res.data.optString("csv", "")
+                if (csv.isBlank()) BackendResult.Err("لا توجد ردود لتصديرها.", "EMPTY_EXPORT")
+                else BackendResult.Ok(csv)
+            }
+        }
+    }
+
     /**
-     * Calls is.gd public HTTPS API once on initial publish (no API key needed per PDF Section 8.2).
-     * Never breaks publish flow if is.gd is rate-limited or unreachable.
+     * Calls is.gd public HTTPS API once on initial publish (optional enhancement; never blocks publish).
      */
     suspend fun shortenWithIsGd(longUrl: String): String? = withContext(Dispatchers.IO) {
         runCatching {
@@ -202,20 +253,27 @@ class AppsScriptClient {
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    return BackendResult.Err("أعاد خادم Apps Script الخطأ (${resp.code}). تأكد من نشر Web App مع صلاحية الوصول للعامة.")
+                    return BackendResult.Err(
+                        "أعاد خادم Apps Script الخطأ (${resp.code}). تأكد من نشر Web App مع صلاحية الوصول للعامة.",
+                        "HTTP_${resp.code}"
+                    )
                 }
                 if (raw.trimStart().startsWith("<")) {
-                    return BackendResult.Err("أعاد الخادم صفحة HTML بدل JSON. تأكد من اختيار 'Anyone' في إعدادات النشر ورابط /exec الصحيح.")
+                    return BackendResult.Err(
+                        "أعاد الخادم صفحة HTML بدل JSON. تأكد من اختيار 'Anyone' في إعدادات النشر ورابط /exec الصحيح.",
+                        "HTML_INSTEAD_OF_JSON"
+                    )
                 }
                 val json = JSONObject(raw)
                 if (!json.optBoolean("ok", false)) {
                     val err = json.optString("error", "تعذر إتمام العملية على الخلفية.")
-                    return BackendResult.Err(err)
+                    val code = json.optString("code", "SERVER_ERROR")
+                    return BackendResult.Err(err, code)
                 }
                 BackendResult.Ok(json)
             }
         } catch (e: Exception) {
-            BackendResult.Err("فشل الاتصال بالخلفية: ${e.localizedMessage ?: "خطأ غير متوقع"}")
+            BackendResult.Err("فشل الاتصال بالخلفية: ${e.localizedMessage ?: "خطأ غير متوقع"}", "NETWORK_ERROR")
         }
     }
 }

@@ -5,14 +5,26 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FolderCopy
 import androidx.compose.material.icons.filled.Settings
@@ -20,7 +32,9 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -28,7 +42,9 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -36,12 +52,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.core.util.ShareUtils
+import com.example.data.local.ThemeModePreference
 import com.example.domain.model.LayoutDirectionMode
 import com.example.ui.screens.AppsScriptKitScreen
 import com.example.ui.screens.DesignStudioScreen
@@ -54,6 +73,7 @@ import com.example.ui.screens.PublishScreen
 import com.example.ui.screens.ResponsesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.FormStudioTheme
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.viewmodel.AppRoute
 import com.example.ui.viewmodel.FormStudioViewModel
 
@@ -77,10 +97,16 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val app = application as FormStudioApp
         setContent {
-            FormStudioTheme {
-                val viewModel: FormStudioViewModel = viewModel(
-                    factory = FormStudioViewModel.Factory(app.repository)
-                )
+            val viewModel: FormStudioViewModel = viewModel(
+                factory = FormStudioViewModel.Factory(app.repository)
+            )
+            val settings by viewModel.settings.collectAsStateWithLifecycle()
+            val darkTheme = when (settings.themeMode) {
+                ThemeModePreference.LIGHT -> false
+                ThemeModePreference.DARK -> true
+                ThemeModePreference.SYSTEM -> isSystemInDarkTheme()
+            }
+            FormStudioTheme(darkTheme = darkTheme) {
                 FormStudioRoot(viewModel = viewModel)
             }
         }
@@ -89,6 +115,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun FormStudioRoot(viewModel: FormStudioViewModel) {
+    val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val projects by viewModel.projects.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
@@ -104,7 +131,6 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
 
     val isTopLevel = uiState.currentRoute in setOf(AppRoute.HOME, AppRoute.IMPORT, AppRoute.RESPONSES, AppRoute.SETTINGS)
 
-    // Handle system Back button for custom route navigation stack
     BackHandler(enabled = uiState.currentRoute != AppRoute.HOME) {
         viewModel.navigateBack()
     }
@@ -285,9 +311,13 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                             stats = uiState.selectedStats,
                             isLoadingStats = uiState.isLoadingStats,
                             statsError = uiState.statsError,
+                            exportedCsv = uiState.exportedCsv,
                             auditLogs = auditLogs,
                             onSelectProject = { viewModel.openProject(it, AppRoute.RESPONSES) },
-                            onRefreshStats = viewModel::refreshActiveStats,
+                            onRefreshStats = { viewModel.refreshActiveStats(page = 1, append = false) },
+                            onLoadMoreUploads = { nextPage -> viewModel.refreshActiveStats(page = nextPage, append = true) },
+                            onExportCsv = viewModel::exportActiveCsv,
+                            onCsvHandled = viewModel::clearExportedCsv,
                             onClearLogs = viewModel::clearLogs,
                             onBack = if (isTopLevel) null else ({ viewModel.navigateBack() })
                         )
@@ -306,6 +336,44 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                         )
                     }
                 }
+            }
+
+            // Schema Recovery Dialog (Audit #10 — never silently overwrite corrupt JSON)
+            uiState.corruptedSchema?.let { corrupt ->
+                AlertDialog(
+                    onDismissRequest = viewModel::dismissCorruptedDialog,
+                    title = { Text("تعذر قراءة بيانات النموذج") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "لم يتم استبدال المشروع \"${corrupt.title}\" حفاظًا على بياناتك الأصلية.\nالسبب: ${corrupt.errorMessage}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
+                            ) {
+                                Text(
+                                    text = corrupt.rawJson,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.verticalScroll(rememberScrollState()).padding(10.dp)
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { ShareUtils.copyToClipboard(context, corrupt.title, corrupt.rawJson, "تم نسخ JSON الأصلي") }) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("نسخ JSON الأصلي")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = viewModel::dismissCorruptedDialog) { Text("إغلاق") }
+                    }
+                )
             }
         }
     }

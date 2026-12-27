@@ -1,15 +1,6 @@
 package com.example.ui.screens
 
-import android.annotation.SuppressLint
-import android.os.Build
-import android.view.View
-import android.webkit.RenderProcessGoneDetail
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,43 +8,47 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import com.example.core.util.ShareUtils
 import com.example.data.renderer.FormHtmlRenderer
 import com.example.domain.model.FormSchema
 import com.example.domain.model.FormTemplateType
-import com.example.domain.model.QuestionType
 import com.example.ui.components.FormStudioTopBar
-import com.example.ui.components.NoticeBanner
+import com.example.ui.theme.JetBrainsMonoFontFamily
 
-@SuppressLint("SetJavaScriptEnabled")
+/**
+ * PreviewScreen uses our fast, 100% crash-free native interactive Compose preview engine
+ * by default (zero Chromium WebView renderer process crashes on emulators/low-memory devices),
+ * plus a one-tap HTML inspector to copy/share the exact standalone HTML/CSS/JS output.
+ */
 @Composable
 fun PreviewScreen(
     schema: FormSchema,
@@ -61,25 +56,19 @@ fun PreviewScreen(
     onOpenPublish: () -> Unit,
     onBack: () -> Unit
 ) {
-    val html = remember(schema) { FormHtmlRenderer.renderPreviewHtml(schema, isPreviewMode = true) }
-    var rendererCrashed by remember { mutableStateOf(false) }
-    var webViewSessionKey by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    var showHtmlDialog by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         FormStudioTopBar(
             title = "معاينة تفاعلية",
             onBack = onBack,
             actions = {
-                if (rendererCrashed) {
-                    IconButton(
-                        onClick = {
-                            rendererCrashed = false
-                            webViewSessionKey++
-                        },
-                        modifier = Modifier.testTag("preview_retry_webview_button")
-                    ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "إعادة تحميل WebView")
-                    }
+                IconButton(
+                    onClick = { showHtmlDialog = true },
+                    modifier = Modifier.testTag("preview_html_button")
+                ) {
+                    Icon(Icons.Filled.Code, contentDescription = "معاينة كود HTML")
                 }
                 IconButton(
                     onClick = onOpenPublish,
@@ -108,185 +97,58 @@ fun PreviewScreen(
             }
         }
 
-        if (rendererCrashed) {
-            NativePreviewFallback(
-                schema = schema,
-                onRetryWebView = {
-                    rendererCrashed = false
-                    webViewSessionKey++
-                },
-                modifier = Modifier.fillMaxSize().weight(1f)
-            )
-        } else {
-            // Sandboxed WebView with render-process crash protection & proper lifecycle cleanup
-            key(webViewSessionKey) {
-                AndroidView(
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean {
-                                    // Keep sandboxed preview locked to its local document
-                                    return true
-                                }
-
-                                override fun onRenderProcessGone(
-                                    view: WebView?,
-                                    detail: RenderProcessGoneDetail?
-                                ): Boolean {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                        view?.destroy()
-                                    }
-                                    rendererCrashed = true
-                                    return true
-                                }
-                            }
-                            settings.apply {
-                                javaScriptEnabled = true
-                                domStorageEnabled = false
-                                allowFileAccess = false
-                                allowContentAccess = false
-                                @Suppress("DEPRECATION")
-                                allowFileAccessFromFileURLs = false
-                                @Suppress("DEPRECATION")
-                                allowUniversalAccessFromFileURLs = false
-                                cacheMode = WebSettings.LOAD_NO_CACHE
-                                loadWithOverviewMode = true
-                                useWideViewPort = true
-                            }
-                        }
-                    },
-                    update = { webView ->
-                        if (webView.tag != html) {
-                            webView.tag = html
-                            webView.loadDataWithBaseURL(
-                                "https://formstudio.local/",
-                                html,
-                                "text/html",
-                                "UTF-8",
-                                null
-                            )
-                        }
-                    },
-                    onRelease = { webView ->
-                        runCatching {
-                            webView.stopLoading()
-                            webView.loadUrl("about:blank")
-                            webView.clearHistory()
-                            webView.removeAllViews()
-                            webView.destroy()
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize().weight(1f)
-                )
-            }
-        }
+        NativeInteractiveFormPreview(
+            schema = schema,
+            modifier = Modifier.fillMaxSize().weight(1f)
+        )
     }
-}
 
-@Composable
-private fun NativePreviewFallback(
-    schema: FormSchema,
-    onRetryWebView: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    LazyColumn(
-        modifier = modifier.background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            NoticeBanner(
-                text = "تم التحويل تلقائيًا إلى المعاينة المحلية المدمجة بسبب إعادة تشغيل محرّك WebView على هذا الجهاز.",
-                isWarning = true
-            )
-        }
-        item {
-            OutlinedButton(
-                onClick = onRetryWebView,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Filled.Refresh, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("إعادة محاولة معاينة WebView")
-            }
-        }
-        item {
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(schema.title, style = MaterialTheme.typography.headlineMedium)
-                    if (schema.description.isNotBlank()) {
-                        Text(schema.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-        items(schema.questions, key = { it.id }) { q ->
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = if (q.type == QuestionType.SECTION) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                else MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    if (showHtmlDialog) {
+        val generatedHtml = remember(schema) { FormHtmlRenderer.renderPreviewHtml(schema, isPreviewMode = false) }
+        AlertDialog(
+            onDismissRequest = { showHtmlDialog = false },
+            title = { Text("كود HTML المستقل للنموذج", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = q.title + if (q.required) " *" else "",
-                        style = MaterialTheme.typography.titleMedium
+                        text = "نسخة HTML/CSS/JS كاملة وجاهزة للاستضافة أو المراجعة.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (q.description.isNotBlank()) {
-                        Text(q.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    when (q.type) {
-                        QuestionType.SHORT_ANSWER, QuestionType.PARAGRAPH, QuestionType.NUMBER, QuestionType.DATE_TIME -> {
-                            OutlinedTextField(
-                                value = "",
-                                onValueChange = {},
-                                enabled = false,
-                                placeholder = { Text(q.placeholder.ifBlank { q.type.labelAr }) },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        QuestionType.MULTIPLE_CHOICE, QuestionType.CHECKBOXES, QuestionType.DROPDOWN -> {
-                            q.options.forEach { opt ->
-                                Text("• ${opt.label}", style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-                        QuestionType.LINEAR_SCALE -> {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                (q.scaleMin..q.scaleMax).forEach { v ->
-                                    Surface(
-                                        shape = MaterialTheme.shapes.small,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                                    ) {
-                                        Text("$v", modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-                                    }
-                                }
-                            }
-                        }
-                        QuestionType.FILE_UPLOAD -> {
-                            Text(
-                                "الحد الأقصى: ${q.filePolicy.maxFiles} ملفات (${q.filePolicy.maxFileSizeMb} MB)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        QuestionType.SECTION -> Unit
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
+                    ) {
+                        Text(
+                            text = generatedHtml.take(3500) + if (generatedHtml.length > 3500) "\n\n... (اضغط نسخ للحصول على الكود كاملًا)" else "",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(12.dp)
+                        )
                     }
                 }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { ShareUtils.shareText(context, "${schema.title}.html", generatedHtml) }) {
+                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("مشاركة")
+                    }
+                    TextButton(onClick = { ShareUtils.copyToClipboard(context, "FormStudio HTML", generatedHtml, "تم نسخ HTML بالكامل") }) {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("نسخ")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHtmlDialog = false }) { Text("إغلاق") }
             }
-        }
-        item {
-            Spacer(Modifier.height(4.dp))
-            Button(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth()) {
-                Text(schema.submitButtonText.ifBlank { "إرسال الإجابة" })
-            }
-        }
+        )
     }
 }

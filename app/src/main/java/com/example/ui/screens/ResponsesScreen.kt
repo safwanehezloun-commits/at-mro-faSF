@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
@@ -31,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -56,9 +58,13 @@ fun ResponsesScreen(
     stats: FormStatsData?,
     isLoadingStats: Boolean,
     statsError: String?,
+    exportedCsv: String?,
     auditLogs: List<AuditLogEntity>,
     onSelectProject: (FormProjectEntity) -> Unit,
     onRefreshStats: () -> Unit,
+    onLoadMoreUploads: (Int) -> Unit,
+    onExportCsv: () -> Unit,
+    onCsvHandled: () -> Unit,
     onClearLogs: () -> Unit,
     onBack: (() -> Unit)? = null
 ) {
@@ -66,12 +72,22 @@ fun ResponsesScreen(
     var tabIndex by remember { mutableIntStateOf(0) }
     val currentProj = activeProject ?: projects.firstOrNull { it.status == "PUBLISHED" } ?: projects.firstOrNull()
 
+    LaunchedEffect(exportedCsv) {
+        if (!exportedCsv.isNullOrBlank()) {
+            ShareUtils.shareText(context, "${currentProj?.title ?: "responses"}.csv", exportedCsv)
+            onCsvHandled()
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         FormStudioTopBar(
             title = "الردود وسجل العمليات",
             onBack = onBack,
             actions = {
                 if (tabIndex == 0 && currentProj != null) {
+                    IconButton(onClick = onExportCsv, modifier = Modifier.testTag("responses_csv_btn")) {
+                        Icon(Icons.Filled.Download, contentDescription = "تصدير CSV")
+                    }
                     IconButton(onClick = onRefreshStats, modifier = Modifier.testTag("responses_refresh_btn")) {
                         Icon(Icons.Filled.Refresh, contentDescription = "تحديث الردود")
                     }
@@ -134,8 +150,8 @@ fun ResponsesScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             MetricCard(
-                                value = (stats?.uploads?.size ?: 0).toString(),
-                                label = "الملفات المرفوعة",
+                                value = (stats?.totalUploads ?: 0).toString(),
+                                label = "إجمالي الملفات",
                                 icon = Icons.Filled.AttachFile,
                                 modifier = Modifier.weight(1f)
                             )
@@ -179,7 +195,10 @@ fun ResponsesScreen(
 
                     if (stats != null && stats.uploads.isNotEmpty()) {
                         item {
-                            Text("الملفات المرفوعة مؤخرًا", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "الملفات المرفوعة (عرض ${stats.uploads.size} من ${stats.totalUploads})",
+                                style = MaterialTheme.typography.titleMedium
+                            )
                         }
                         items(stats.uploads, key = { it.fileId }) { u ->
                             Surface(
@@ -192,10 +211,10 @@ fun ResponsesScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(u.filename, style = MaterialTheme.typography.titleSmall)
                                         Text(
-                                            "${u.sizeBytes / 1024} KB • ${u.uploadedAt}",
+                                            "${u.sizeBytes / 1024} KB • ${u.uploadStatus} • ${u.uploadedAt}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -205,6 +224,17 @@ fun ResponsesScreen(
                                             Icon(Icons.Filled.OpenInNew, contentDescription = "فتح الملف")
                                         }
                                     }
+                                }
+                            }
+                        }
+                        if (stats.hasMoreUploads) {
+                            item {
+                                OutlinedButton(
+                                    onClick = { onLoadMoreUploads(stats.page + 1) },
+                                    enabled = !isLoadingStats,
+                                    modifier = Modifier.fillMaxWidth().testTag("responses_load_more_btn")
+                                ) {
+                                    Text("تحميل المزيد من الملفات")
                                 }
                             }
                         }

@@ -6,9 +6,11 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppSettings
 import com.example.data.local.AuditLogEntity
 import com.example.data.local.FormProjectEntity
+import com.example.data.local.ThemeModePreference
 import com.example.data.remote.BackendResult
 import com.example.data.remote.FormStatsData
 import com.example.data.repository.FormStudioRepository
+import com.example.data.repository.SchemaLoadResult
 import com.example.domain.model.ChoiceOption
 import com.example.domain.model.FormQuestion
 import com.example.domain.model.FormSchema
@@ -53,20 +55,28 @@ data class BackendActionState(
     val isError: Boolean = false
 )
 
+data class CorruptedSchemaState(
+    val title: String,
+    val errorMessage: String,
+    val rawJson: String
+)
+
 data class MainUiState(
     val currentRoute: AppRoute = AppRoute.HOME,
     val backStack: List<AppRoute> = emptyList(),
     val activeSchema: FormSchema? = null,
     val activeProject: FormProjectEntity? = null,
     val pendingImportReport: ImportReport? = null,
+    val corruptedSchema: CorruptedSchemaState? = null,
     val importState: ImportUiState = ImportUiState(),
     val publishState: BackendActionState = BackendActionState(),
     val connectionTestState: BackendActionState = BackendActionState(),
     val selectedStats: FormStatsData? = null,
     val isLoadingStats: Boolean = false,
     val statsError: String? = null,
+    val exportedCsv: String? = null,
     val searchQuery: String = "",
-    val statusFilter: String = "ALL", // ALL, DRAFT, PUBLISHED, PAUSED
+    val statusFilter: String = "ALL",
     val snackbarMessage: String? = null
 )
 
@@ -127,8 +137,12 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
         _uiState.update { it.copy(snackbarMessage = null) }
     }
 
-    fun showMessage(msg: String) {
-        _uiState.update { it.copy(snackbarMessage = msg) }
+    fun dismissCorruptedDialog() {
+        _uiState.update { it.copy(corruptedSchema = null) }
+    }
+
+    fun clearExportedCsv() {
+        _uiState.update { it.copy(exportedCsv = null) }
     }
 
     fun createBlankForm(title: String = "نموذج جديد", direction: LayoutDirectionMode = LayoutDirectionMode.RTL) {
@@ -173,24 +187,34 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
     }
 
     fun openProject(entity: FormProjectEntity, targetRoute: AppRoute = AppRoute.EDITOR) {
-        val schema = repository.deserializeSchema(entity.schemaJson) ?: FormSchema(
-            formId = entity.formId,
-            title = entity.title,
-            description = entity.description,
-            sourceUrl = entity.sourceUrl
-        )
-        _uiState.update {
-            it.copy(
-                activeSchema = schema,
-                activeProject = entity,
-                pendingImportReport = schema.sourceImportReport,
-                selectedStats = null,
-                statsError = null
-            )
-        }
-        navigateTo(targetRoute)
-        if (targetRoute == AppRoute.RESPONSES) {
-            refreshActiveStats()
+        when (val loaded = repository.loadSchemaSafely(entity.schemaJson)) {
+            is SchemaLoadResult.Corrupted -> {
+                // Never overwrite a damaged record with a blank form (Audit #10)
+                _uiState.update {
+                    it.copy(
+                        corruptedSchema = CorruptedSchemaState(
+                            title = entity.title,
+                            errorMessage = loaded.errorMessage,
+                            rawJson = loaded.rawJson
+                        )
+                    )
+                }
+            }
+            is SchemaLoadResult.Success -> {
+                _uiState.update {
+                    it.copy(
+                        activeSchema = loaded.schema,
+                        activeProject = entity,
+                        pendingImportReport = loaded.schema.sourceImportReport,
+                        selectedStats = null,
+                        statsError = null
+                    )
+                }
+                navigateTo(targetRoute)
+                if (targetRoute == AppRoute.RESPONSES) {
+                    refreshActiveStats(page = 1)
+                }
+            }
         }
     }
 
@@ -202,7 +226,7 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
                 state.copy(
                     activeSchema = if (clear) null else state.activeSchema,
                     activeProject = if (clear) null else state.activeProject,
-                    snackbarMessage = "تم حذف المشروع من الجهاز."
+                    snackbarMessage = "تم حذف المشروع من الجهاز فقط."
                 )
             }
         }
@@ -222,12 +246,14 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
             }
             when (val result = repository.importGoogleForm(rawUrl)) {
                 is ImportResult.Success -> {
+                    val alreadyExists = projects.value.any { it.formId == result.schema.formId }
                     _uiState.update {
                         it.copy(
                             importState = it.importState.copy(isLoading = false),
                             activeSchema = result.schema,
                             activeProject = null,
                             pendingImportReport = result.report,
+                            snackbarMessage = if (alreadyExists) "تنبيه: سبق استيراد هذا الرابط؛ الحفظ سيحدّث المشروع الحالي." else null,
                             currentRoute = AppRoute.IMPORT_REVIEW,
                             backStack = it.backStack + AppRoute.IMPORT
                         )
@@ -294,7 +320,9 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
             )
             else -> emptyList()
         }
-        val q = FormQuestion(type = type, title = defaultTitle, options = defaultOptions)
+        // Apply user's configured default FileUploadPolicy from Settings (Audit #09)
+        val policy = settings.value.buildDefaultFilePolicy()
+        val q = FormQuestion(type = type, title = defaultTitle, options = defaultOptions, filePolicy = policy)
         updateActiveSchema { it.copy(questions = it.questions + q) }
     }
 
@@ -392,30 +420,53 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
                             activeProject = res.data,
                             publishState = BackendActionState(
                                 isBusy = false,
-                                message = if (res.data.status == "PAUSED") "تم إيقاف استقبال الردود." else "تم إعادة تفعيل النموذج."
+                                message = if (res.data.status == "PAUSED") "تم إيقاف استقبال الردود على الخادم." else "تم إعادة تفعيل النموذج على الخادم."
                             )
                         )
                     }
                 }
                 is BackendResult.Err -> {
                     _uiState.update {
-                        it.copy(publishState = BackendActionState(isBusy = false, message = res.messageAr, isError = true))
+                        it.copy(
+                            publishState = BackendActionState(isBusy = false, message = res.messageAr, isError = true)
+                        )
                     }
                 }
             }
         }
     }
 
-    fun refreshActiveStats() {
+    fun refreshActiveStats(page: Int = 1, append: Boolean = false) {
         val proj = _uiState.value.activeProject ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingStats = true, statsError = null) }
-            when (val res = repository.refreshStats(proj)) {
+            when (val res = repository.refreshStats(proj, page = page)) {
                 is BackendResult.Ok -> {
-                    _uiState.update { it.copy(isLoadingStats = false, selectedStats = res.data) }
+                    val prev = _uiState.value.selectedStats
+                    val merged = if (append && prev != null && prev.formId == res.data.formId) {
+                        res.data.copy(uploads = (prev.uploads + res.data.uploads).distinctBy { it.fileId })
+                    } else {
+                        res.data
+                    }
+                    _uiState.update { it.copy(isLoadingStats = false, selectedStats = merged) }
                 }
                 is BackendResult.Err -> {
                     _uiState.update { it.copy(isLoadingStats = false, statsError = res.messageAr) }
+                }
+            }
+        }
+    }
+
+    fun exportActiveCsv() {
+        val proj = _uiState.value.activeProject ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingStats = true) }
+            when (val res = repository.exportCsv(proj)) {
+                is BackendResult.Ok -> {
+                    _uiState.update { it.copy(isLoadingStats = false, exportedCsv = res.data) }
+                }
+                is BackendResult.Err -> {
+                    _uiState.update { it.copy(isLoadingStats = false, snackbarMessage = res.messageAr) }
                 }
             }
         }
@@ -428,11 +479,12 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
         maxFiles: Int,
         maxFileMb: Int,
         allowedExts: String,
-        uiDirection: LayoutDirectionMode
+        uiDirection: LayoutDirectionMode,
+        themeMode: ThemeModePreference
     ) {
         viewModelScope.launch {
             repository.saveBackendConfig(gasUrl, adminToken)
-            repository.savePreferences(shortUrlEnabled, maxFiles, maxFileMb, allowedExts, uiDirection)
+            repository.savePreferences(shortUrlEnabled, maxFiles, maxFileMb, allowedExts, uiDirection, themeMode)
             _uiState.update { it.copy(snackbarMessage = "تم حفظ الإعدادات وتشفير الرمز بنجاح.") }
         }
     }

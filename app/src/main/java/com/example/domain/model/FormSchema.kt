@@ -71,6 +71,9 @@ data class FormQuestion(
     val scaleMaxLabel: String = "مرتفع",
     val dateTimeMode: DateTimeMode = DateTimeMode.DATE,
     val filePolicy: FileUploadPolicy = FileUploadPolicy(),
+    val gridRows: List<String> = emptyList(),
+    val gridColumns: List<String> = emptyList(),
+    val isMultiSelectGrid: Boolean = false,
     val importStatus: ExtractionQuality = ExtractionQuality.EXTRACTED,
     val importWarning: String? = null
 )

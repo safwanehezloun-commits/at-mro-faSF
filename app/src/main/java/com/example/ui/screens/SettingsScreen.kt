@@ -43,6 +43,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AppSettings
+import com.example.data.local.ThemeModePreference
 import com.example.domain.model.LayoutDirectionMode
 import com.example.ui.components.FormStudioTopBar
 import com.example.ui.components.NoticeBanner
@@ -52,7 +53,7 @@ import com.example.ui.viewmodel.BackendActionState
 fun SettingsScreen(
     settings: AppSettings,
     connectionState: BackendActionState,
-    onSave: (String, String, Boolean, Int, Int, String, LayoutDirectionMode) -> Unit,
+    onSave: (String, String, Boolean, Int, Int, String, LayoutDirectionMode, ThemeModePreference) -> Unit,
     onTestConnection: (String, String) -> Unit,
     onOpenAppsScriptKit: () -> Unit,
     onBack: (() -> Unit)? = null
@@ -65,11 +66,13 @@ fun SettingsScreen(
     var maxMb by remember { mutableStateOf(settings.defaultMaxFileMb.toString()) }
     var allowedExts by remember { mutableStateOf(settings.defaultAllowedExtensions) }
     var direction by remember { mutableStateOf(settings.uiDirection) }
+    var themeMode by remember { mutableStateOf(settings.themeMode) }
 
-    LaunchedEffect(settings.gasWebAppUrl, settings.adminToken, settings.uiDirection) {
+    LaunchedEffect(settings.gasWebAppUrl, settings.adminToken, settings.uiDirection, settings.themeMode) {
         if (gasUrl.isBlank()) gasUrl = settings.gasWebAppUrl
         if (adminToken.isBlank()) adminToken = settings.adminToken
         direction = settings.uiDirection
+        themeMode = settings.themeMode
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -82,8 +85,15 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (settings.adminTokenNeedsReset) {
+                NoticeBanner(
+                    text = "تعذر فك تشفير ADMIN_TOKEN المحفوظ (قد يكون بسبب استعادة نسخة على جهاز جديد). يرجى إعادة إدخال الرمز وحفظ الإعدادات.",
+                    isWarning = true
+                )
+            }
+
             NoticeBanner(
-                text = "لا يتطلب FormStudio أي Google API Key في النسخة الأولى. يُشفَّر ADMIN_TOKEN محليًا عبر Android Keystore ولا يُخزَّن أبدًا في الكود أو السجل."
+                text = "لا يتطلب FormStudio Stable v1.0 أي Google API Key. يُشفَّر ADMIN_TOKEN محليًا عبر Android Keystore ويُستثنى من النسخ الاحتياطي السحابي تلقائيًا."
             )
 
             // Backend Kit shortcut card
@@ -93,9 +103,9 @@ fun SettingsScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("حزمة كود Google Apps Script الجاهزة", style = MaterialTheme.typography.titleMedium)
+                    Text("حزمة كود Google Apps Script (Stable v1.0)", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "انسخ ملفات Code.gs و Index.html و appsscript.json مباشرة من التطبيق إلى script.google.com لإعداد خلفيتك المجانية من الهاتف.",
+                        "انسخ ملفات Code.gs و Index.html و appsscript.json المحدّثة مباشرة إلى script.google.com لتفعيل النشر والرفع الفعلي للملفات والتحقق الخادمي.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Button(
@@ -159,14 +169,14 @@ fun SettingsScreen(
                 }
             }
 
-            // Shortener, upload policy, and UI direction
+            // Shortener, upload policy, UI direction & theme mode
             Surface(
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("الروابط وسياسة رفع الملفات", style = MaterialTheme.typography.titleMedium)
+                    Text("الروابط وسياسة رفع الملفات والمظهر", style = MaterialTheme.typography.titleMedium)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -200,6 +210,18 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    Text("مظهر التطبيق", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ThemeModePreference.entries.forEach { mode ->
+                            FilterChip(
+                                selected = themeMode == mode,
+                                onClick = { themeMode = mode },
+                                label = { Text(mode.labelAr) },
+                                modifier = Modifier.testTag("theme_mode_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+
                     Text("اتجاه واجهة التطبيق", style = MaterialTheme.typography.labelMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         LayoutDirectionMode.entries.forEach { dir ->
@@ -222,7 +244,8 @@ fun SettingsScreen(
                         maxFiles.toIntOrNull() ?: 3,
                         maxMb.toIntOrNull() ?: 10,
                         allowedExts,
-                        direction
+                        direction,
+                        themeMode
                     )
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("settings_save_button"),
