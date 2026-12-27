@@ -1,0 +1,192 @@
+name: Build APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Publish APK as a GitHub Release"
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: "Optional release tag (e.g. v1.0.0). Defaults to v<versionName>."
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Test & Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure Android API 37 platform is installed
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools"
+          if ! sdkmanager "platforms;android-37.0"; then
+            sdkmanager "platforms;android-37"
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Prepare signing keystores
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          # Ensure debug.keystore exists for debugConfig in app/build.gradle.kts
+          if [ -f "debug.keystore.base64" ]; then
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+            echo "Decoded debug.keystore from debug.keystore.base64"
+          elif [ ! -f "debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "Generated temporary debug.keystore"
+          fi
+
+          # Optional release keystore when all three GitHub Secrets are configured
+          if [ -n "${KEYSTORE_BASE64}" ] && [ -n "${STORE_PASSWORD}" ] && [ -n "${KEY_PASSWORD}" ]; then
+            printf '%s' "${KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 -d > my-upload-key.jks
+            echo "has_release_key=true" >> "$GITHUB_OUTPUT"
+            echo "Prepared release keystore (my-upload-key.jks)"
+          else
+            echo "has_release_key=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not fully configured; building installable Debug APK."
+          fi
+
+      - name: Extract app version metadata
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*([0-9]+).*/\1/')
+          echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Detected FormStudio v${VERSION_NAME} (versionCode ${VERSION_CODE})"
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleDebug --stacktrace
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/FormStudio-v${{ steps.version.outputs.name }}-debug.apk"
+
+      - name: Build Signed Release APK (when secrets are set)
+        if: steps.signing.outputs.has_release_key == 'true'
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleRelease --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk "dist/FormStudio-v${{ steps.version.outputs.name }}-release.apk"
+
+      - name: Remove temporary keystores from workspace
+        if: always()
+        run: rm -f my-upload-key.jks
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum *.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FormStudio-APK
+          path: dist/*
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Determine release tag
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
+        id: release_meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${{ inputs.release_tag }}" ]; then
+            TAG="${{ inputs.release_tag }}"
+          else
+            TAG="v${{ steps.version.outputs.name }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          name: "FormStudio ${{ steps.release_meta.outputs.tag }}"
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            ## FormStudio ${{ steps.release_meta.outputs.tag }} (versionCode ${{ steps.version.outputs.code }})
+
+            ### التحميل / Download
+            حمّل ملف `.apk` المرفق أدناه مباشرة وثبّته على جهاز Android (إصدار Android 7.0 / API 24 فأعلى):
+            - `FormStudio-v${{ steps.version.outputs.name }}-release.apk` (إن وُجدت أسرار التوقيع الدائم)
+            - `FormStudio-v${{ steps.version.outputs.name }}-debug.apk` (جاهز للتثبيت المباشر)
+            - `SHA256SUMS.txt` للتحقق من سلامة الملف.
+
+            > **ملاحظة:** قد يطلب Android تفعيل خيار **تثبيت التطبيقات من مصادر غير معروفة** عند التثبيت اليدوي.
+          files: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
