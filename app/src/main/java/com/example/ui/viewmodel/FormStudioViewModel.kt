@@ -577,8 +577,29 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
         }
     }
 
-    fun refreshActiveStats(page: Int = 1, append: Boolean = false) {
-        val proj = _uiState.value.activeProject ?: return
+    private fun resolveTargetProject(targetProject: FormProjectEntity? = null): FormProjectEntity? {
+        return targetProject
+            ?: _uiState.value.activeProject
+            ?: projects.value.firstOrNull { it.status == "PUBLISHED" }
+            ?: projects.value.firstOrNull()
+    }
+
+    private fun ensureProjectLoaded(proj: FormProjectEntity) {
+        val current = _uiState.value
+        if (current.activeProject?.formId == proj.formId && current.activeSchema != null) return
+        when (val loaded = repository.loadSchemaSafely(proj.schemaJson)) {
+            is SchemaLoadResult.Success -> {
+                _uiState.update { it.copy(activeProject = proj, activeSchema = loaded.schema) }
+            }
+            is SchemaLoadResult.Corrupted -> {
+                _uiState.update { it.copy(activeProject = proj) }
+            }
+        }
+    }
+
+    fun refreshActiveStats(page: Int = 1, append: Boolean = false, targetProject: FormProjectEntity? = null) {
+        val proj = resolveTargetProject(targetProject) ?: return
+        ensureProjectLoaded(proj)
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingStats = true, statsError = null) }
             when (val res = repository.refreshStats(proj, page = page)) {
@@ -601,8 +622,9 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
         }
     }
 
-    fun exportActiveCsv() {
-        val proj = _uiState.value.activeProject ?: return
+    fun exportActiveCsv(targetProject: FormProjectEntity? = null) {
+        val proj = resolveTargetProject(targetProject) ?: return
+        ensureProjectLoaded(proj)
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingStats = true) }
             when (val res = repository.exportCsv(proj)) {

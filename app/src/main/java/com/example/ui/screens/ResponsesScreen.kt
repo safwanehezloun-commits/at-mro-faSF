@@ -95,6 +95,12 @@ fun ResponsesScreen(
     var selectedResponse by remember { mutableStateOf<RemoteResponseItem?>(null) }
     val currentProj = activeProject ?: projects.firstOrNull { it.status == "PUBLISHED" } ?: projects.firstOrNull()
 
+    LaunchedEffect(activeProject?.formId, currentProj?.formId) {
+        if (activeProject == null && currentProj != null) {
+            onSelectProject(currentProj)
+        }
+    }
+
     val questionTitleMap = remember(activeSchema) {
         activeSchema?.questions?.associate { it.id to it.title }.orEmpty()
     }
@@ -104,7 +110,8 @@ fun ResponsesScreen(
             val matchFilter = filterMode == "ALL" || (filterMode == "WITH_FILES" && resp.uploadCount > 0)
             val matchSearch = searchQuery.isBlank() ||
                 resp.submissionId.contains(searchQuery, ignoreCase = true) ||
-                resp.answersJson.contains(searchQuery, ignoreCase = true)
+                resp.answersJson.contains(searchQuery, ignoreCase = true) ||
+                resp.answersOtherJson.contains(searchQuery, ignoreCase = true)
             matchFilter && matchSearch
         }
     }
@@ -266,7 +273,9 @@ fun ResponsesScreen(
                         }
 
                         items(filteredResponses, key = { it.submissionId }) { resp ->
-                            val previewSummary = remember(resp.answersJson) { formatAnswersPreview(resp.answersJson) }
+                            val previewSummary = remember(resp.answersJson, resp.answersOtherJson) {
+                                formatAnswersPreview(resp.answersJson, resp.answersOtherJson)
+                            }
                             Surface(
                                 shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.surface,
@@ -425,7 +434,9 @@ fun ResponsesScreen(
     }
 
     selectedResponse?.let { resp ->
-        val entries = remember(resp.answersJson) { parseAnswerPairs(resp.answersJson) }
+        val entries = remember(resp.answersJson, resp.answersOtherJson) {
+            mergeAnswerPairsWithOther(resp.answersJson, resp.answersOtherJson)
+        }
         val linkedFiles = remember(stats?.uploads, resp.submissionId) {
             stats?.uploads.orEmpty().filter { it.submissionId == resp.submissionId }
         }
@@ -478,24 +489,33 @@ fun ResponsesScreen(
     }
 }
 
-private fun parseAnswerPairs(rawJson: String): List<Pair<String, String>> = runCatching {
-    val obj = JSONObject(rawJson)
+internal fun mergeAnswerPairsWithOther(rawAnswersJson: String, rawOtherJson: String = ""): List<Pair<String, String>> = runCatching {
+    val obj = JSONObject(rawAnswersJson)
+    val otherObj = if (rawOtherJson.isNotBlank()) runCatching { JSONObject(rawOtherJson) }.getOrNull() else null
     val keys = obj.keys()
     buildList {
         while (keys.hasNext()) {
             val k = keys.next()
+            val otherText = otherObj?.optString(k, "").orEmpty().trim()
+            val formatToken: (String) -> String = { token ->
+                if (token == "__OTHER__") {
+                    if (otherText.isNotBlank()) "أخرى: $otherText" else "أخرى"
+                } else {
+                    token
+                }
+            }
             val v = obj.opt(k)
             val txt = if (v is JSONArray) {
-                (0 until v.length()).joinToString("، ") { v.optString(it) }
+                (0 until v.length()).joinToString("، ") { formatToken(v.optString(it)) }
             } else {
-                v?.toString().orEmpty()
+                formatToken(v?.toString().orEmpty())
             }
             add(k to txt)
         }
     }
 }.getOrDefault(emptyList())
 
-private fun formatAnswersPreview(rawJson: String): String {
-    val pairs = parseAnswerPairs(rawJson)
+private fun formatAnswersPreview(rawJson: String, rawOtherJson: String = ""): String {
+    val pairs = mergeAnswerPairsWithOther(rawJson, rawOtherJson)
     return if (pairs.isEmpty()) "بدون نص" else pairs.take(3).joinToString(" • ") { it.second }
 }

@@ -293,8 +293,11 @@ const FS_ENGINE_VERSION = '$ENGINE_VERSION';
 const FS_MANIFEST_VERSION = $MANIFEST_VERSION;
 const FS_THEMES = $registryJson;
 let CURRENT_SUB_ID = 'sub_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+let FORM_LOADED_AT = Date.now();
 let SUBMITTING = false;
 const PENDING_FILES = {};
+const UPLOADED_CACHE = {};
+function fileFingerprint(qid, f){ return qid + '|' + (f.name||'') + '|' + Number(f.size||0) + '|' + Number(f.lastModified||0); }
 
 function esc(s){ const d=document.createElement('div'); d.textContent=s==null?'':String(s); return d.innerHTML; }
 function safeHex(h, fb){ return /^#[0-9A-Fa-f]{6}$/.test(String(h||'').trim()) ? String(h).trim() : fb; }
@@ -416,7 +419,7 @@ function renderFormStudio(app, s, isPreview, formId) {
       html += '<label class="q-label" for="input_'+qid+'">'+(isStep?(idx+1)+'. ':'')+esc(q.title)+(q.required?'<span class="req">*</span>':'')+'</label>';
     }
     if (q.description) html += '<div class="q-desc">'+esc(q.description)+'</div>';
-    if (q.importWarning) html += '<div class="warn-pill">⚠ '+esc(q.importWarning)+'</div>';
+    if (isPreview && q.importWarning) html += '<div class="warn-pill">⚠ '+esc(q.importWarning)+'</div>';
     const v = q.validation || {};
     if (q.type === 'SHORT_ANSWER') {
       const it = v.textFormat==='EMAIL'?'email':(v.textFormat==='URL'?'url':'text');
@@ -467,33 +470,49 @@ function renderFormStudio(app, s, isPreview, formId) {
 
   mountInteractiveScenes(app, th, th.reducedMotion, th.qualityTier);
 
-  // Manage queued files with pre-submit removal
+  FORM_LOADED_AT = Date.now();
+  // Manage queued files with pre-submit removal + releaseUpload for already uploaded files
   app.querySelectorAll('input[type=file]').forEach(fi => {
     const qid = fi.dataset.qid; PENDING_FILES[qid] = [];
     fi.addEventListener('change', ()=>{
       PENDING_FILES[qid] = Array.from(fi.files || []);
-      renderFileList(qid, isRtl);
+      renderFileList(qid, isRtl, formId, isPreview);
     });
   });
 
   const cards = Array.from(app.querySelectorAll('.step-item'));
   let step = 0;
+  let VISITED_STEPS = [0];
   function showStep(){
     if (!isStep || !cards.length) return;
     cards.forEach((c,i)=>c.classList.toggle('hidden-step', i!==step));
-    document.getElementById('prevBtn').style.display = step>0?'inline-block':'none';
+    document.getElementById('prevBtn').style.display = VISITED_STEPS.length>1?'inline-block':'none';
     document.getElementById('nextBtn').style.display = step<cards.length-1?'inline-block':'none';
     document.getElementById('submitBtn').style.display = step===cards.length-1?'inline-block':'none';
     document.getElementById('pBar').style.width = Math.round(((step+1)/cards.length)*100)+'%';
   }
   if (isStep) {
     showStep();
-    document.getElementById('prevBtn').addEventListener('click', ()=>{ if(step>0){step--;showStep();} });
+    document.getElementById('prevBtn').addEventListener('click', ()=>{
+      if (VISITED_STEPS.length > 1) {
+        VISITED_STEPS.pop();
+        step = VISITED_STEPS[VISITED_STEPS.length - 1];
+        showStep();
+      }
+    });
     document.getElementById('nextBtn').addEventListener('click', ()=>{
       if (!validateCard(cards[step], isRtl)) return;
+      let nextIdx = step + 1;
       const checkedJump = cards[step].querySelector('input[type=radio]:checked')?.dataset?.jump;
-      if (checkedJump) { const targetIdx = cards.findIndex(c => c.dataset.qid === checkedJump); if (targetIdx > step) { step = targetIdx; showStep(); return; } }
-      if (step < cards.length - 1) { step++; showStep(); }
+      if (checkedJump) {
+        const targetIdx = cards.findIndex(c => c.dataset.qid === checkedJump);
+        if (targetIdx > step) nextIdx = targetIdx;
+      }
+      if (nextIdx <= cards.length - 1) {
+        step = nextIdx;
+        if (VISITED_STEPS[VISITED_STEPS.length - 1] !== step) VISITED_STEPS.push(step);
+        showStep();
+      }
     });
   }
 
@@ -507,12 +526,15 @@ function renderFormStudio(app, s, isPreview, formId) {
   document.getElementById('resetBtn')?.addEventListener('click', ()=>{
     document.getElementById('fsForm').reset();
     Object.keys(PENDING_FILES).forEach(k=>{ PENDING_FILES[k]=[]; const el=document.getElementById('flist_'+k); if(el) el.innerHTML=''; });
+    Object.keys(UPLOADED_CACHE).forEach(k=>{ delete UPLOADED_CACHE[k]; });
     app.querySelectorAll('.scale-btn.selected').forEach(b=>b.classList.remove('selected'));
     app.querySelectorAll('.err-msg').forEach(el=>{el.style.display='none';el.textContent='';});
     CURRENT_SUB_ID = 'sub_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
+    FORM_LOADED_AT = Date.now();
     SUBMITTING = false;
     const sb = document.getElementById('submitBtn');
     sb.disabled = false; sb.textContent = s.submitButtonText || (isRtl?'إرسال الإجابة':'Submit');
+    VISITED_STEPS = [0];
     step = 0; showStep();
     document.getElementById('okCard').style.display = 'none';
     document.getElementById('fsForm').style.display = 'block';
@@ -522,10 +544,15 @@ function renderFormStudio(app, s, isPreview, formId) {
     e.preventDefault();
     if (SUBMITTING) return;
     const formErr = document.getElementById('formErr'); formErr.style.display = 'none';
+    const activeCards = isStep ? VISITED_STEPS.map(i => cards[i]).filter(Boolean) : cards;
+    const visitedQids = new Set(activeCards.map(c => c.dataset.qid));
     let ok = true;
-    cards.forEach(c=>{ if(!validateCard(c, isRtl)) ok=false; });
+    activeCards.forEach(c=>{ if(!validateCard(c, isRtl)) ok=false; });
     if (!ok) {
-      if (isStep) { const fi = cards.findIndex(c=>c.querySelector('.err-msg')?.style.display==='block'); if(fi>=0){step=fi;showStep();} }
+      if (isStep) {
+        const badIdx = VISITED_STEPS.find(i => cards[i]?.querySelector('.err-msg')?.style.display==='block');
+        if (badIdx !== undefined) { step = badIdx; showStep(); }
+      }
       return;
     }
     if (isPreview) {
@@ -540,25 +567,35 @@ function renderFormStudio(app, s, isPreview, formId) {
       const uploadTokens = [];
       for (const fi of Array.from(app.querySelectorAll('input[type=file]'))) {
         const qid = fi.dataset.qid, statEl = document.getElementById('fstat_'+qid);
+        if (isStep && !visitedQids.has(qid)) continue;
         const files = PENDING_FILES[qid] || [];
         for (const f of files) {
+          const fp = fileFingerprint(qid, f);
+          if (UPLOADED_CACHE[fp]) {
+            uploadTokens.push(UPLOADED_CACHE[fp]);
+            continue;
+          }
           if (statEl) statEl.textContent = (isRtl?'جاري رفع: ':'Uploading: ') + f.name;
           const b64 = await readFileBase64(f);
           const upRes = await callGas('uploadAllowedFile', { formId: formId, submissionId: CURRENT_SUB_ID, questionId: qid, filename: f.name, base64: b64 });
           if (!upRes || !upRes.ok) throw new Error(upRes ? upRes.error : 'File upload failed');
-          uploadTokens.push({ fileId: upRes.file_id, token: upRes.upload_token, questionId: qid });
+          const tokenObj = { fileId: upRes.file_id, token: upRes.upload_token, questionId: qid };
+          UPLOADED_CACHE[fp] = tokenObj;
+          uploadTokens.push(tokenObj);
         }
         if (files.length && statEl) statEl.textContent = (isRtl?'تم رفع ':'Uploaded ') + files.length + (isRtl?' ملفات ✓':' files ✓');
       }
-      const { answers, answersOther } = collectAnswers(s);
+      const { answers, answersOther } = collectAnswers(s, isStep ? visitedQids : null);
       const subRes = await callGas('submitResponse', {
         formId: formId, submissionId: CURRENT_SUB_ID,
+        formLoadedAt: FORM_LOADED_AT,
         honeypot: document.getElementById('fsHp').value || '',
         answers: answers, answersOther: answersOther, uploadTokens: uploadTokens
       });
       if (!subRes || subRes.ok !== true || !subRes.receiptId) {
         throw new Error(subRes ? subRes.error : (isRtl?'لم يؤكد الخادم حفظ الإجابة.':'Server did not confirm submission.'));
       }
+      Object.keys(UPLOADED_CACHE).forEach(k=>{ delete UPLOADED_CACHE[k]; });
       document.getElementById('fsForm').style.display = 'none';
       document.getElementById('okCard').style.display = 'block';
       document.getElementById('rcpt').textContent = (isRtl?'رقم الإيصال المؤكد: ':'Receipt ID: ') + subRes.receiptId;
@@ -570,20 +607,33 @@ function renderFormStudio(app, s, isPreview, formId) {
   });
 }
 
-function renderFileList(qid, isRtl){
+function renderFileList(qid, isRtl, formId, isPreview){
   const listEl = document.getElementById('flist_'+qid); if (!listEl) return;
   const files = PENDING_FILES[qid] || [];
   listEl.innerHTML = files.map((f,i)=>'<div class="file-chip"><span>'+esc(f.name)+' ('+(f.size/1024).toFixed(0)+' KB)</span><button type="button" class="file-rm" data-qid="'+qid+'" data-idx="'+i+'" aria-label="Remove">✕</button></div>').join('');
   listEl.querySelectorAll('.file-rm').forEach(b=>b.addEventListener('click',()=>{
-    PENDING_FILES[qid].splice(Number(b.dataset.idx), 1); renderFileList(qid, isRtl);
+    const idx = Number(b.dataset.idx);
+    const removed = PENDING_FILES[qid].splice(idx, 1)[0];
+    if (removed) {
+      const fp = fileFingerprint(qid, removed);
+      const cached = UPLOADED_CACHE[fp];
+      if (cached) {
+        delete UPLOADED_CACHE[fp];
+        if (!isPreview) {
+          callGas('releaseUpload', { formId: formId, submissionId: CURRENT_SUB_ID, fileId: cached.fileId, token: cached.token }).catch(()=>{});
+        }
+      }
+    }
+    renderFileList(qid, isRtl, formId, isPreview);
   }));
 }
 function callGas(fn, payload){ return new Promise((res, rej)=>google.script.run.withSuccessHandler(res).withFailureHandler(rej)[fn](payload)); }
 function readFileBase64(file){ return new Promise((res, rej)=>{ const r=new FileReader(); r.onload=()=>res(String(r.result||'').split(',')[1]||''); r.onerror=()=>rej(new Error('Failed to read file')); r.readAsDataURL(file); }); }
-function collectAnswers(s){
+function collectAnswers(s, visitedQids){
   const answers = {}, answersOther = {};
   (s.questions||[]).forEach(q=>{
     if (q.type==='SECTION' || q.type==='FILE_UPLOAD') return;
+    if (visitedQids && !visitedQids.has(q.id)) return;
     if (q.type==='MULTIPLE_CHOICE') {
       const r = document.querySelector('input[type=radio][name="'+q.id+'"]:checked');
       if (r) {

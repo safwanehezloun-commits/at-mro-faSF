@@ -38,10 +38,24 @@ const ALLOWED_STATUSES = ['DRAFT', 'PUBLISHED', 'PAUSED'];
 const BLOCKED_EXTS = ['EXE','APK','SH','JS','BAT','CMD','MSI','PS1','DLL','JAR','VBS','HTA','PHP','PY','SCR','COM'];
 const MAX_UPLOAD_RATE_PER_SESSION_MIN = 12;
 const MAX_UPLOAD_RATE_PER_FORM_MIN = 80;
+const MAX_SUBMIT_RATE_PER_FORM_MIN = 30;
+const MAX_SUBMIT_RATE_PER_FORM_DAY = 1000;
+const MAX_SUBMIT_PAYLOAD_BYTES = 100 * 1024;
+const MAX_ANSWER_LEN = 5000;
+const MIN_FILL_TIME_MS = 1200;
 const MAX_TOTAL_UPLOAD_BYTES_PER_SUBMISSION = 25 * 1024 * 1024;
 const MAX_OTHER_TEXT_LEN = 200;
 
+function assertOwnerContext_() {
+  const active = String(Session.getActiveUser().getEmail() || '').trim().toLowerCase();
+  const effective = String(Session.getEffectiveUser().getEmail() || '').trim().toLowerCase();
+  if (!active || !effective || active !== effective) {
+    throw { message: 'غير مصرح بتشغيل دالة الإعداد إلا من قِبل مالك المشروع داخل محرر Apps Script.', code: 'FORBIDDEN' };
+  }
+}
+
 function setupProject() {
+  assertOwnerContext_();
   const props = PropertiesService.getScriptProperties();
   if (!props.getProperty('ROOT_FOLDER_ID')) {
     const folder = DriveApp.createFolder('FormStudio');
@@ -130,7 +144,57 @@ function getPublishedForm(formId) {
   if (rec.status !== 'PUBLISHED') return { ok: false, error: 'هذا النموذج متوقف مؤقتًا ولا يستقبل ردودًا.', code: 'FORM_PAUSED' };
   const schema = loadSchema_(rec.folderId);
   if (!schema) return { ok: false, error: 'ملف تعريف النموذج مفقود.', code: 'SCHEMA_MISSING' };
-  return { ok: true, schema: schema, engineVersion: ENGINE_VERSION, manifestVersion: MANIFEST_VERSION };
+  return { ok: true, schema: buildPublicSchema_(schema), engineVersion: ENGINE_VERSION, manifestVersion: MANIFEST_VERSION };
+}
+
+function buildPublicSchema_(schema) {
+  const s = schema || {};
+  const publicQuestions = (s.questions || []).map(function(q){
+    if (!q) return null;
+    const pub = {
+      id: q.id,
+      type: q.type,
+      title: q.title,
+      description: q.description || '',
+      placeholder: q.placeholder || '',
+      required: !!q.required,
+      allowOtherOption: !!q.allowOtherOption
+    };
+    if (Array.isArray(q.options)) {
+      pub.options = q.options.map(function(o){
+        return { id: o.id, label: o.label, goToSectionId: o.goToSectionId || null };
+      });
+    }
+    if (q.validation) pub.validation = q.validation;
+    if (q.dateTimeMode) pub.dateTimeMode = q.dateTimeMode;
+    if (q.scaleMin !== undefined) pub.scaleMin = q.scaleMin;
+    if (q.scaleMax !== undefined) pub.scaleMax = q.scaleMax;
+    if (q.scaleMinLabel) pub.scaleMinLabel = q.scaleMinLabel;
+    if (q.scaleMaxLabel) pub.scaleMaxLabel = q.scaleMaxLabel;
+    if (q.filePolicy) {
+      pub.filePolicy = {
+        maxFiles: q.filePolicy.maxFiles,
+        maxFileSizeMb: q.filePolicy.maxFileSizeMb,
+        allowedExtensions: q.filePolicy.allowedExtensions
+      };
+    }
+    return pub;
+  }).filter(Boolean);
+
+  return {
+    formId: s.formId,
+    title: s.title,
+    description: s.description || '',
+    locale: s.locale || 'ar',
+    direction: s.direction || 'RTL',
+    submitButtonText: s.submitButtonText || '',
+    successMessage: s.successMessage || '',
+    theme: s.theme || {},
+    engineVersion: ENGINE_VERSION,
+    manifestVersion: MANIFEST_VERSION,
+    publishedRevision: s.publishedRevision || 1,
+    questions: publicQuestions
+  };
 }
 
 function uploadAllowedFile(payload) {
@@ -166,7 +230,7 @@ function uploadAllowedFile(payload) {
       .map(function(x){ return String(x).toUpperCase().trim(); })
       .filter(function(x){ return x && BLOCKED_EXTS.indexOf(x) === -1; });
 
-    const rawName = String(payload.filename || 'file').replace(/[^a-zA-Z0-9._-\u0600-\u06FF]/g, '_').slice(0, 120);
+    const rawName = String(payload.filename || 'file').replace(/[^a-zA-Z0-9._\u0600-\u06FF\u0750-\u077F\u00C0-\u024F -]/g, '_').trim().slice(0, 120) || 'file';
     if (hasDoubleBlockedExtension_(rawName)) {
       return { ok: false, error: 'اسم الملف يحتوي على امتداد مزدوج محظور لأسباب أمنية.', code: 'DOUBLE_EXTENSION_BLOCKED' };
     }
@@ -270,16 +334,73 @@ function uploadAllowedFile(payload) {
   }
 }
 
+function releaseUpload(payload) {
+  try {
+    const formId = cleanId_(payload && payload.formId);
+    const submissionId = cleanId_(payload && payload.submissionId);
+    const fileId = String((payload && payload.fileId) || '').trim();
+    const token = String((payload && payload.token) || '').trim();
+    if (!formId || !submissionId || !fileId || !token) {
+      return { ok: false, error: 'بيانات تحرير المرفق غير مكتملة.', code: 'INVALID_TOKEN' };
+    }
+    checkRateLimit_('rel_' + formId, 60);
+    const rec = findRegistryRow_(formId);
+    if (!rec) return { ok: false, error: 'النموذج غير موجود.', code: 'FORM_NOT_FOUND' };
+    const ss = SpreadsheetApp.openById(rec.sheetId);
+    const uSheet = ensureUploadsSheet_(ss);
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(5000)) {
+      return { ok: false, error: 'الخادم مشغول مؤقتًا.', code: 'RATE_LIMITED' };
+    }
+    let released = false;
+    try {
+      const rows = uSheet.getDataRange().getValues();
+      for (let i = 1; i < rows.length; i++) {
+        if (String(rows[i][0]) === fileId &&
+            String(rows[i][1]) === submissionId &&
+            String(rows[i][9] || '') === token &&
+            String(rows[i][7] || '').toUpperCase() === 'PENDING') {
+          uSheet.getRange(i + 1, 8).setValue('DELETED');
+          released = true;
+          break;
+        }
+      }
+    } finally {
+      lock.releaseLock();
+    }
+    if (!released) {
+      return { ok: false, error: 'رمز المرفق غير صالح أو تم ربطه مسبقًا.', code: 'INVALID_TOKEN' };
+    }
+    try { DriveApp.getFileById(fileId).setTrashed(true); } catch (e) {}
+    return { ok: true, released: true, file_id: fileId };
+  } catch (err) {
+    return mapErrorPayload_(err);
+  }
+}
+
 function submitResponse(payload) {
   try {
     if (!payload || payload.honeypot) {
       return { ok: false, error: 'تم رفض الطلب.', code: 'SPAM_REJECTED' };
+    }
+    if (JSON.stringify(payload).length > MAX_SUBMIT_PAYLOAD_BYTES) {
+      return { ok: false, error: 'حجم الإرسال يتجاوز الحد المسموح (100 KB).', code: 'PAYLOAD_TOO_LARGE' };
+    }
+    const loadedAt = Number(payload.formLoadedAt || 0);
+    if (loadedAt > 0) {
+      const elapsed = Date.now() - loadedAt;
+      if (elapsed >= 0 && elapsed < MIN_FILL_TIME_MS) {
+        return { ok: false, error: 'تم إرسال النموذج بسرعة غير طبيعية، يرجى إعادة المحاولة.', code: 'SPAM_REJECTED' };
+      }
     }
     const formId = cleanId_(payload.formId);
     const submissionId = cleanId_(payload.submissionId || Utilities.getUuid());
     if (!formId || !submissionId) {
       return { ok: false, error: 'معرف النموذج أو الإرسال غير صالح.', code: 'INVALID_REQUEST' };
     }
+
+    checkRateLimit_('sub_f_' + formId, MAX_SUBMIT_RATE_PER_FORM_MIN);
+    checkDailyRateLimit_('sub_d_' + formId, MAX_SUBMIT_RATE_PER_FORM_DAY);
 
     const cache = CacheService.getScriptCache();
     const compositeKey = formId + ':' + submissionId;
@@ -301,6 +422,8 @@ function submitResponse(payload) {
     const ss = SpreadsheetApp.openById(rec.sheetId);
     const idempSheet = ensureIdempotencySheet_(ss);
     const respSheet = ss.getSheetByName('Responses');
+    const colsSheet = ensureColumnsSheet_(ss);
+    const rawSheet = ensureRawSheet_(ss);
     const uSheet = ensureUploadsSheet_(ss);
 
     const answers = payload.answers || {};
@@ -324,34 +447,55 @@ function submitResponse(payload) {
         return { ok: false, error: validationError, code: 'VALIDATION_FAILED' };
       }
 
-      const safeAnswers = {};
+      // E02: Keep raw values intact in JSON (no leading apostrophe on +213... or -3.5)
+      const rawAnswers = {};
       Object.keys(answers).forEach(function(k){
         const val = answers[k];
-        if (Array.isArray(val)) safeAnswers[k] = val.map(function(v){ return sanitizeCell_(String(v)); });
-        else safeAnswers[k] = sanitizeCell_(String(val));
+        if (Array.isArray(val)) rawAnswers[k] = val.map(function(v){ return String(v).slice(0, MAX_ANSWER_LEN); });
+        else rawAnswers[k] = String(val === undefined || val === null ? '' : val).slice(0, MAX_ANSWER_LEN);
       });
-      const safeOther = {};
+      const rawOther = {};
       Object.keys(answersOther).forEach(function(k){
-        safeOther[k] = sanitizeCell_(String(answersOther[k] || '').trim().slice(0, MAX_OTHER_TEXT_LEN));
+        const t = String(answersOther[k] || '').trim().slice(0, MAX_OTHER_TEXT_LEN);
+        if (t) rawOther[k] = t;
       });
 
+      const rawAnswersJson = JSON.stringify(rawAnswers);
+      const rawOtherJson = Object.keys(rawOther).length > 0 ? JSON.stringify(rawOther) : '';
       const idempHash = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, compositeKey)
         .slice(0, 8).map(function(b){ return ('0' + (b & 0xFF).toString(16)).slice(-2); }).join('');
       const nowIso = new Date().toISOString();
 
-      respSheet.appendRow([
-        submissionId,
-        nowIso,
-        formId,
-        rec.schemaVersion,
-        '',
-        JSON.stringify(safeAnswers),
-        uploadTokens.length,
-        'accepted',
-        idempHash,
-        Object.keys(safeOther).length > 0 ? JSON.stringify(safeOther) : ''
-      ]);
+      // E03: Sync readable per-question columns non-destructively and write cell-sanitized values
+      const layout = syncQuestionColumns_(respSheet, colsSheet, schema);
+      const row = new Array(layout.totalCols).fill('');
+      if (layout.isLegacy) {
+        row[0] = submissionId;
+        row[1] = nowIso;
+        row[2] = formId;
+        row[3] = rec.schemaVersion;
+        row[4] = '';
+        row[5] = rawAnswersJson;
+        row[6] = uploadTokens.length;
+        row[7] = 'accepted';
+        row[8] = idempHash;
+        row[9] = rawOtherJson;
+      } else {
+        row[0] = submissionId;
+        row[1] = nowIso;
+        row[2] = formId;
+        row[3] = rec.schemaVersion;
+        row[4] = 'accepted';
+        row[5] = uploadTokens.length;
+      }
+      (schema.questions || []).forEach(function(q){
+        if (!q || q.type === 'SECTION' || !layout.map[q.id]) return;
+        const readable = formatReadableAnswer_(rawAnswers[q.id], rawOther[q.id]);
+        row[layout.map[q.id].colIndex - 1] = sanitizeCell_(readable);
+      });
 
+      respSheet.appendRow(row);
+      rawSheet.appendRow([submissionId, rawAnswersJson, rawOtherJson, idempHash]);
       idempSheet.appendRow([compositeKey, submissionId, 'accepted', nowIso]);
 
       if (uploadTokens.length > 0) {
@@ -368,7 +512,14 @@ function submitResponse(payload) {
   }
 }
 
-function cleanupPendingUploads() {
+function cleanupPendingUploads(e) {
+  const triggerUid = e && e.triggerUid ? String(e.triggerUid) : '';
+  const validTrigger = triggerUid && ScriptApp.getProjectTriggers().some(function(tr){
+    return tr.getUniqueId() === triggerUid && tr.getHandlerFunction() === 'cleanupPendingUploads';
+  });
+  if (!validTrigger) {
+    return { ok: false, error: 'Unauthorized trigger invocation.', code: 'FORBIDDEN' };
+  }
   const props = PropertiesService.getScriptProperties();
   const regSheet = SpreadsheetApp.openById(props.getProperty('REGISTRY_SHEET_ID')).getSheetByName('Registry');
   const rows = regSheet.getDataRange().getValues();
@@ -387,7 +538,7 @@ function cleanupPendingUploads() {
         const st = String(uRows[r][7] || '').toUpperCase();
         const ts = Date.parse(String(uRows[r][8] || ''));
         if (st === 'PENDING' && !isNaN(ts) && ts < cutoffMs) {
-          try { DriveApp.getFileById(String(uRows[r][0])).setTrashed(true); } catch (e) {}
+          try { DriveApp.getFileById(String(uRows[r][0])).setTrashed(true); } catch (e2) {}
           uSheet.getRange(r + 1, 8).setValue('EXPIRED');
           cleanedCount++;
         } else if (st === 'RESERVED' && !isNaN(ts) && ts < reservedCutoffMs) {
@@ -395,7 +546,7 @@ function cleanupPendingUploads() {
           cleanedCount++;
         }
       }
-    } catch (e) {}
+    } catch (e3) {}
   }
   props.setProperty('LAST_CLEANUP_AT', new Date().toISOString());
   props.setProperty('LAST_CLEANUP_COUNT', String(cleanedCount));
@@ -423,7 +574,10 @@ function publishForm_(body) {
       ss = SpreadsheetApp.create('FormStudio_' + title.slice(0, 40));
       const rSheet = ss.getActiveSheet();
       rSheet.setName('Responses');
-      rSheet.appendRow(['submission_id','submitted_at','form_id','schema_version','respondent_ref','answers_json','upload_count','status','idempotency_key_hash','answers_other_json']);
+      rSheet.appendRow(['submission_id','submitted_at','form_id','schema_version','status','upload_count']);
+      const colsSheet = ensureColumnsSheet_(ss);
+      ensureRawSheet_(ss);
+      syncQuestionColumns_(rSheet, colsSheet, schema);
       ensureUploadsSheet_(ss);
       ensureIdempotencySheet_(ss);
       DriveApp.getFileById(ss.getId()).moveTo(folder);
@@ -433,6 +587,10 @@ function publishForm_(body) {
     } else {
       folder = DriveApp.getFolderById(rec.folderId);
       ss = SpreadsheetApp.openById(rec.sheetId);
+      const rSheet = ss.getSheetByName('Responses');
+      const colsSheet = ensureColumnsSheet_(ss);
+      ensureRawSheet_(ss);
+      if (rSheet) syncQuestionColumns_(rSheet, colsSheet, schema);
       ensureUploadsSheet_(ss);
       ensureIdempotencySheet_(ss);
       version = Number(rec.schemaVersion || 1) + 1;
@@ -536,19 +694,33 @@ function getFormStats_(formId, page, pageSize) {
 
   const responses = [];
   if (count > 0) {
+    const isLegacy = String(rSheet.getRange(1, 6).getValue() || '') === 'answers_json';
+    const rawSheet = ss.getSheetByName('_raw');
+    const rawBySubId = {};
+    if (rawSheet && rawSheet.getLastRow() > 1) {
+      const rawRows = rawSheet.getRange(2, 1, rawSheet.getLastRow() - 1, 3).getValues();
+      rawRows.forEach(function(rr){
+        rawBySubId[String(rr[0])] = {
+          answers_json: String(rr[1] || '{}'),
+          answers_other_json: String(rr[2] || '')
+        };
+      });
+    }
     const rEnd = Math.max(2, rLast - (safePage - 1) * safeSize);
     const rStart = Math.max(2, rEnd - safeSize + 1);
-    const colCount = Math.min(10, Math.max(8, rSheet.getLastColumn()));
+    const colCount = Math.min(isLegacy ? 10 : 6, Math.max(6, rSheet.getLastColumn()));
     if (rStart <= rEnd) {
       const rValues = rSheet.getRange(rStart, 1, rEnd - rStart + 1, colCount).getValues().reverse();
       rValues.forEach(function(row){
+        const subId = String(row[0]);
+        const rawRec = rawBySubId[subId];
         responses.push({
-          submission_id: String(row[0]),
+          submission_id: subId,
           submitted_at: String(row[1]),
-          answers_json: String(row[5] || '{}'),
-          answers_other_json: row.length > 9 ? String(row[9] || '') : '',
-          upload_count: Number(row[6] || 0),
-          status: String(row[7] || 'accepted')
+          answers_json: rawRec ? rawRec.answers_json : (isLegacy ? String(row[5] || '{}') : '{}'),
+          answers_other_json: rawRec ? rawRec.answers_other_json : (isLegacy && row.length > 9 ? String(row[9] || '') : ''),
+          upload_count: Number(isLegacy ? (row[6] || 0) : (row[5] || 0)),
+          status: String(isLegacy ? (row[7] || 'accepted') : (row[4] || 'accepted'))
         });
       });
     }
@@ -598,6 +770,37 @@ function exportFormCsv_(formId) {
   }).join('\n');
 }
 
+function computeReachableQuestionIds_(schema, answers) {
+  const questions = schema.questions || [];
+  const idToIdx = {};
+  questions.forEach(function(q, idx){ if (q && q.id) idToIdx[q.id] = idx; });
+  const reachable = {};
+  const visitedIdx = {};
+  let idx = 0;
+  while (idx >= 0 && idx < questions.length && !visitedIdx[idx]) {
+    visitedIdx[idx] = true;
+    const q = questions[idx];
+    if (!q) break;
+    if (q.id) reachable[q.id] = true;
+    let jumped = false;
+    if (q.type === 'MULTIPLE_CHOICE' && Array.isArray(q.options)) {
+      const ans = String(answers[q.id] === undefined || answers[q.id] === null ? '' : answers[q.id]).trim();
+      if (ans && ans !== '__OTHER__') {
+        const opt = q.options.find(function(o){ return String(o.label) === ans; });
+        if (opt && opt.goToSectionId) {
+          const targetIdx = idToIdx[String(opt.goToSectionId)];
+          if (targetIdx !== undefined && targetIdx > idx) {
+            idx = targetIdx;
+            jumped = true;
+          }
+        }
+      }
+    }
+    if (!jumped) idx++;
+  }
+  return reachable;
+}
+
 function validateAnswersAgainstSchema_(schema, answers, answersOther, uploadTokens, uSheet, submissionId) {
   const questions = schema.questions || [];
   const knownIds = {};
@@ -606,6 +809,8 @@ function validateAnswersAgainstSchema_(schema, answers, answersOther, uploadToke
   if (extraKey) return 'حقل غير معروف في الإرسال: ' + extraKey;
   const extraOtherKey = Object.keys(answersOther || {}).find(function(k){ return !knownIds[k]; });
   if (extraOtherKey) return 'حقل (أخرى) غير معروف في الإرسال: ' + extraOtherKey;
+
+  const reachableIds = computeReachableQuestionIds_(schema, answers);
 
   const uRows = uploadTokens.length > 0 ? uSheet.getDataRange().getValues() : [];
   // Verify every provided upload token belongs to this submission + question + PENDING status
@@ -626,10 +831,13 @@ function validateAnswersAgainstSchema_(schema, answers, answersOther, uploadToke
   for (let i = 0; i < questions.length; i++) {
     const q = questions[i];
     if (q.type === 'SECTION') continue;
+    if (q.id && !reachableIds[q.id]) continue;
     const raw = answers[q.id];
     const strVal = Array.isArray(raw) ? raw.join(',') : String(raw === undefined || raw === null ? '' : raw).trim();
     const otherVal = String((answersOther && answersOther[q.id]) || '').trim();
     const v = q.validation || {};
+
+    if (strVal.length > MAX_ANSWER_LEN) return 'الإجابة أطول من الحد الأقصى المسموح: ' + q.title;
 
     if (q.type === 'FILE_UPLOAD') {
       if (q.required) {
@@ -740,6 +948,70 @@ function ensureUploadsSheet_(ss) {
   return sh;
 }
 
+function ensureColumnsSheet_(ss) {
+  let sh = ss.getSheetByName('_columns');
+  if (!sh) {
+    sh = ss.insertSheet('_columns');
+    sh.appendRow(['question_id','column_index','current_title']);
+  }
+  return sh;
+}
+
+function ensureRawSheet_(ss) {
+  let sh = ss.getSheetByName('_raw');
+  if (!sh) {
+    sh = ss.insertSheet('_raw');
+    sh.appendRow(['submission_id','answers_json','answers_other_json','idempotency_hash']);
+  }
+  return sh;
+}
+
+function syncQuestionColumns_(rSheet, colsSheet, schema) {
+  const isLegacy = String(rSheet.getRange(1, 6).getValue() || '') === 'answers_json';
+  const baseMinCols = isLegacy ? 10 : 6;
+  const rows = colsSheet.getDataRange().getValues();
+  const map = {};
+  let maxCol = Math.max(rSheet.getLastColumn(), baseMinCols);
+  for (let i = 1; i < rows.length; i++) {
+    const qid = String(rows[i][0] || '');
+    const colIdx = Number(rows[i][1] || 0);
+    if (!qid || colIdx < 1) continue;
+    map[qid] = { rowIndex: i + 1, colIndex: colIdx, title: String(rows[i][2] || '') };
+    if (colIdx > maxCol) maxCol = colIdx;
+  }
+  (schema.questions || []).forEach(function(q){
+    if (!q || q.type === 'SECTION' || !q.id) return;
+    const headerTitle = sanitizeCell_(String(q.title || q.id).trim().slice(0, 120));
+    if (map[q.id]) {
+      if (map[q.id].title !== headerTitle) {
+        rSheet.getRange(1, map[q.id].colIndex).setValue(headerTitle).setNote(q.id);
+        colsSheet.getRange(map[q.id].rowIndex, 3).setValue(headerTitle);
+        map[q.id].title = headerTitle;
+      }
+    } else {
+      maxCol += 1;
+      rSheet.getRange(1, maxCol).setValue(headerTitle).setNote(q.id);
+      colsSheet.appendRow([q.id, maxCol, headerTitle]);
+      map[q.id] = { rowIndex: colsSheet.getLastRow(), colIndex: maxCol, title: headerTitle };
+    }
+  });
+  return { isLegacy: isLegacy, map: map, totalCols: maxCol };
+}
+
+function formatReadableAnswer_(val, otherText) {
+  if (val === undefined || val === null) return '';
+  if (Array.isArray(val)) {
+    return val.map(function(item){
+      const s = String(item);
+      if (s === '__OTHER__') return otherText ? ('أخرى: ' + otherText) : 'أخرى';
+      return s;
+    }).join('، ');
+  }
+  const s = String(val);
+  if (s === '__OTHER__') return otherText ? ('أخرى: ' + otherText) : 'أخرى';
+  return s;
+}
+
 function ensureIdempotencySheet_(ss) {
   let sh = ss.getSheetByName('Idempotency');
   if (!sh) {
@@ -770,10 +1042,20 @@ function verifyMagicMime_(bytes, ext) {
 }
 
 function checkRateLimit_(key, maxPerMin) {
+  const bucketKey = key + ':' + Math.floor(Date.now() / 60000);
   const cache = CacheService.getScriptCache();
-  const count = Number(cache.get(key) || '0');
+  const count = Number(cache.get(bucketKey) || '0');
   if (count >= maxPerMin) throw { message: 'تم تجاوز حد الطلبات مؤقتًا، يرجى المحاولة بعد دقيقة.', code: 'RATE_LIMITED' };
-  cache.put(key, String(count + 1), 60);
+  cache.put(bucketKey, String(count + 1), 90);
+}
+
+function checkDailyRateLimit_(key, maxPerDay) {
+  const day = new Date().toISOString().slice(0, 10);
+  const bucketKey = key + ':' + day;
+  const cache = CacheService.getScriptCache();
+  const count = Number(cache.get(bucketKey) || '0');
+  if (count >= maxPerDay) throw { message: 'تم الوصول للحد اليومي المسموح لإرسالات هذا النموذج.', code: 'RATE_LIMITED' };
+  cache.put(bucketKey, String(count + 1), 21600);
 }
 
 function mapErrorPayload_(err) {

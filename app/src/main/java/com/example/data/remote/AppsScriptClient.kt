@@ -36,7 +36,8 @@ data class RemoteResponseItem(
     val submittedAt: String,
     val answersJson: String,
     val uploadCount: Int,
-    val status: String = "accepted"
+    val status: String = "accepted",
+    val answersOtherJson: String = ""
 )
 
 data class FormStatsData(
@@ -226,7 +227,8 @@ class AppsScriptClient {
                                 submittedAt = r.optString("submitted_at"),
                                 answersJson = r.optString("answers_json", "{}"),
                                 uploadCount = r.optInt("upload_count", 0),
-                                status = r.optString("status", "accepted")
+                                status = r.optString("status", "accepted"),
+                                answersOtherJson = r.optString("answers_other_json", "")
                             )
                         )
                     }

@@ -271,4 +271,122 @@ class FormStudioUnitTests {
         assertTrue(code.contains("\\uFEFF"))
         assertTrue(AppsScriptTemplates.manifestJson.contains("script.scriptapp"))
     }
+
+    @Test
+    fun phase1_e01_filenameRegexPreservesArabicAndAccentedLetters() {
+        val code = AppsScriptTemplates.codeGs
+        val regexLine = code.lineSequence().firstOrNull { it.contains("const rawName = String(payload.filename") } ?: ""
+        assertTrue("Expected rawName sanitization line in Code.gs", regexLine.isNotBlank())
+        assertFalse(
+            "E01: hyphen between _ and \\u0600 wipes Arabic characters!",
+            regexLine.contains("._-\\u0600")
+        )
+        val match = Regex("""\.replace\(/[^/]+/g""").find(regexLine)
+        assertTrue("Expected character-class replace regex", match != null)
+        // Extract JS pattern inside /.../ and verify Arabic & French survive
+        val pattern = match!!.value.removePrefix(".replace(/").removeSuffix("/g")
+        val jsEquiv = Regex(pattern)
+        assertEquals("واجب الفيزياء.pdf", "واجب الفيزياء.pdf".replace(jsEquiv, "_"))
+        assertEquals("résumé_été.pdf", "résumé_été.pdf".replace(jsEquiv, "_"))
+        assertEquals("a_b.pdf", "a/b.pdf".replace(jsEquiv, "_"))
+    }
+
+    @Test
+    fun phase1_e02_rawJsonPreservesPhoneNumbersAndNegativesWithoutLeadingApostrophe() {
+        val code = AppsScriptTemplates.codeGs
+        val submitBlock = code.substringAfter("function submitResponse(payload)").substringBefore("function cleanupPendingUploads")
+        assertFalse(
+            "E02: submitResponse must not call sanitizeCell_ before JSON.stringify!",
+            submitBlock.contains("sanitizeCell_(String(val))") || submitBlock.contains("sanitizeCell_(String(v))")
+        )
+        assertTrue(
+            "E02: submitResponse must store raw answers in _raw sheet",
+            submitBlock.contains("ensureRawSheet_") || submitBlock.contains("'_raw'") || submitBlock.contains("\"_raw\"")
+        )
+    }
+
+    @Test
+    fun phase1_e03_readableQuestionColumnsWithColumnsAndRawSheets() {
+        val code = AppsScriptTemplates.codeGs
+        assertTrue("E03: Code.gs must maintain _columns mapping sheet", code.contains("ensureColumnsSheet_"))
+        assertTrue("E03: Code.gs must maintain _raw sheet", code.contains("ensureRawSheet_"))
+        assertTrue("E03: Code.gs must expand question columns non-destructively", code.contains("syncQuestionColumns_"))
+    }
+
+    @Test
+    fun phase1_e04_e18_publicSchemaAllowlistAndNoImportWarningToRespondents() {
+        val code = AppsScriptTemplates.codeGs
+        assertTrue("E04: Code.gs must define buildPublicSchema_", code.contains("function buildPublicSchema_("))
+        val getFormBlock = code.substringAfter("function getPublishedForm(formId)").substringBefore("function uploadAllowedFile")
+        assertTrue("E04: getPublishedForm must return buildPublicSchema_(schema)", getFormBlock.contains("buildPublicSchema_(schema)"))
+        assertFalse("E04: buildPublicSchema_ must not copy sourceUrl", code.substringAfter("function buildPublicSchema_(").substringBefore("function ").contains("sourceUrl"))
+
+        val schema = FormSchema(
+            title = "اختبار التحذير",
+            questions = listOf(
+                FormQuestion(
+                    id = "q1",
+                    type = QuestionType.FILE_UPLOAD,
+                    title = "ارفع ملف",
+                    importWarning = "تحذير استيراد داخلي سري"
+                )
+            )
+        )
+        val publishedHtml = FormHtmlRenderer.renderPreviewHtml(schema, isPreviewMode = false)
+        assertTrue("E18: Renderer must gate importWarning behind isPreview", publishedHtml.contains("isPreview && q.importWarning"))
+    }
+
+    @Test
+    fun phase1_e05_maintenanceFunctionsGuardedAgainstPublicRun() {
+        val code = AppsScriptTemplates.codeGs
+        val setupBlock = code.substringAfter("function setupProject()").substringBefore("function ensureCleanupTrigger_")
+        assertTrue("E05: setupProject must guard owner context", setupBlock.contains("assertOwnerContext_"))
+        val cleanupBlock = code.substringAfter("function cleanupPendingUploads(").substringBefore("function publishForm_")
+        assertTrue("E05: cleanupPendingUploads must verify triggerUid", cleanupBlock.contains("triggerUid"))
+        assertTrue("E05: cleanupPendingUploads must verify trigger against getProjectTriggers", cleanupBlock.contains("getProjectTriggers"))
+    }
+
+    @Test
+    fun phase1_e06_submitResponseEnforcesRateLimitAndPayloadSizeCap() {
+        val code = AppsScriptTemplates.codeGs
+        assertTrue("E06: Code.gs must define MAX_SUBMIT_PAYLOAD_BYTES", code.contains("MAX_SUBMIT_PAYLOAD_BYTES"))
+        val submitBlock = code.substringAfter("function submitResponse(payload)").substringBefore("function cleanupPendingUploads")
+        assertTrue("E06: submitResponse must check payload size", submitBlock.contains("MAX_SUBMIT_PAYLOAD_BYTES"))
+        assertTrue("E06: submitResponse must call checkRateLimit_", submitBlock.contains("checkRateLimit_("))
+    }
+
+    @Test
+    fun phase1_e16_uploadCacheAndReleaseUploadPreventQuotaBurn() {
+        val code = AppsScriptTemplates.codeGs
+        assertTrue("E16: Code.gs must expose releaseUpload", code.contains("function releaseUpload(payload)"))
+        assertTrue("E16: releaseUpload must verify upload token", code.substringAfter("function releaseUpload(payload)").substringBefore("function submitResponse").contains("INVALID_TOKEN"))
+
+        val html = AppsScriptTemplates.indexHtml
+        assertTrue("E16: Client must cache uploaded files by fingerprint", html.contains("UPLOADED_CACHE"))
+        assertTrue("E16: Client must call releaseUpload on removal", html.contains("releaseUpload"))
+    }
+
+    @Test
+    fun phase1_e17_branchingValidatesOnlyVisitedOrReachablePath() {
+        val html = AppsScriptTemplates.indexHtml
+        assertTrue("E17: Client must track VISITED_STEPS", html.contains("VISITED_STEPS"))
+        val code = AppsScriptTemplates.codeGs
+        assertTrue("E17: Server must define computeReachableQuestionIds_", code.contains("function computeReachableQuestionIds_"))
+        val valBlock = code.substringAfter("function validateAnswersAgainstSchema_").substringBefore("function isValidCalendarDate_")
+        assertTrue("E17: Server validation must check reachableIds", valBlock.contains("reachableIds"))
+    }
+
+    @Test
+    fun phase1_e38_remoteResponseItemIncludesAnswersOtherJsonAndMergesForDisplay() {
+        val item = com.example.data.remote.RemoteResponseItem(
+            submissionId = "sub_1",
+            submittedAt = "2026-12-27T00:00:00Z",
+            answersJson = """{"q1":"__OTHER__","q2":["أ","__OTHER__"]}""",
+            uploadCount = 0,
+            answersOtherJson = """{"q1":"إجابة خاصة","q2":"خيار مخصص"}"""
+        )
+        val merged = com.example.ui.screens.mergeAnswerPairsWithOther(item.answersJson, item.answersOtherJson).toMap()
+        assertEquals("أخرى: إجابة خاصة", merged["q1"])
+        assertEquals("أ، أخرى: خيار مخصص", merged["q2"])
+    }
 }
