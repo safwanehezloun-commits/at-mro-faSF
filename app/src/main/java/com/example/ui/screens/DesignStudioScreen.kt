@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -105,8 +106,14 @@ fun DesignStudioScreen(
 ) {
     val theme = schema.theme
     val activePresetId = theme.resolvedPresetId
-    val activePreset = remember(activePresetId) { ThemeCatalog.get(activePresetId) }
-    val activeTokens = remember(theme) { theme.effectiveTokens() }
+    var stagedPresetId by remember(schema.formId, activePresetId) { mutableStateOf<ThemePresetId?>(null) }
+    val displayedPresetId = stagedPresetId ?: activePresetId
+    val hasStagedPreset = stagedPresetId != null && stagedPresetId != activePresetId
+    val displayedPreset = remember(displayedPresetId) { ThemeCatalog.get(displayedPresetId) }
+    val displayedThemeConfig = remember(theme, stagedPresetId) {
+        if (hasStagedPreset) theme.withPreset(displayedPresetId) else theme
+    }
+    val activeTokens = remember(displayedThemeConfig) { displayedThemeConfig.effectiveTokens() }
     val contrastReport = remember(activeTokens) {
         ThemeContrastGuard.evaluate(
             textHex = activeTokens.textHex,
@@ -167,8 +174,45 @@ fun DesignStudioScreen(
 
         workflowHeader?.invoke()
 
+        if (hasStagedPreset) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "معاينة: ${displayedPreset.nameAr} (غير مطبّق بعد)",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    TextButton(
+                        onClick = { stagedPresetId = null },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("إلغاء")
+                    }
+                    Button(
+                        onClick = {
+                            onSelectPreset(displayedPresetId)
+                            stagedPresetId = null
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("design_apply_theme_button")
+                    ) {
+                        Text("تطبيق الثيم")
+                    }
+                }
+            }
+        }
+
         LazyColumn(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).testTag("design_theme_list"),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -189,14 +233,14 @@ fun DesignStudioScreen(
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Box(modifier = Modifier.fillMaxWidth().height(104.dp)) {
-                            ThemeSceneArtwork(preset = activePreset, modifier = Modifier.fillMaxSize())
+                            ThemeSceneArtwork(preset = displayedPreset, modifier = Modifier.fillMaxSize())
                             Surface(
                                 shape = CircleShape,
                                 color = Color.Black.copy(alpha = 0.65f),
                                 modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)
                             ) {
                                 Text(
-                                    text = "${activePreset.manifest.recipeId.engineTech.badgeAr} • v3",
+                                    text = "${displayedPreset.manifest.recipeId.engineTech.badgeAr} • v3",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -218,18 +262,18 @@ fun DesignStudioScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "${activePreset.number}. ${activePreset.nameAr} (${activePreset.nameEn})",
+                                        text = "${displayedPreset.number}. ${displayedPreset.nameAr} (${displayedPreset.nameEn})",
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                         color = pColor
                                     )
                                     Text(
-                                        text = theme.resolvedFlowMode.labelAr,
+                                        text = displayedThemeConfig.resolvedFlowMode.labelAr,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = txColor.copy(alpha = 0.72f)
                                     )
                                 }
                                 Text(
-                                    text = activePreset.identityAr,
+                                    text = displayedPreset.identityAr,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = txColor.copy(alpha = 0.78f),
                                     maxLines = 2,
@@ -381,9 +425,9 @@ fun DesignStudioScreen(
                         pair.forEach { preset ->
                             ThemeGalleryMiniCard(
                                 preset = preset,
-                                selected = activePresetId == preset.id,
+                                selected = displayedPresetId == preset.id,
                                 isFavorite = preset.id.name in favoriteThemeIds,
-                                onSelect = { onSelectPreset(preset.id) },
+                                onSelect = { stagedPresetId = preset.id },
                                 onToggleFav = { onToggleFavorite(preset.id.name) },
                                 modifier = Modifier.weight(1f)
                             )
@@ -621,11 +665,12 @@ fun DesignStudioScreen(
         ThemeCompareDialog(
             formTitle = schema.title,
             firstQuestionTitle = schema.questions.firstOrNull()?.title ?: "سؤال تجريبي",
-            leftPreset = activePreset,
+            leftPreset = displayedPreset,
             rightPreset = otherPreset,
             onPickRightPreset = { compareTargetId = it },
             onApplyPreset = {
                 onSelectPreset(it)
+                stagedPresetId = null
                 showCompareDialog = false
             },
             onDismiss = { showCompareDialog = false }

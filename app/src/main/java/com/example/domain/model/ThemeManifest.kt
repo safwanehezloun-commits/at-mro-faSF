@@ -87,7 +87,8 @@ data class ThemePaletteV3(
     val secondary: String,
     val accent: String,
     val error: String,
-    val success: String
+    val success: String,
+    val canvasText: String = text
 )
 
 data class ThemeGeometryV3(
@@ -154,6 +155,7 @@ data class ThemeManifestV3(
         surfaceHex = palette.surface,
         inputBgHex = palette.inputBg,
         textHex = palette.text,
+        canvasTextHex = palette.canvasText,
         mutedTextHex = palette.mutedText,
         borderHex = palette.border,
         errorHex = palette.error,
@@ -215,7 +217,7 @@ object ThemeManifestValidator {
         val p = m.palette
         listOf(
             "canvas" to p.canvas, "canvasAlt" to p.canvasAlt, "surface" to p.surface,
-            "inputBg" to p.inputBg, "text" to p.text, "mutedText" to p.mutedText,
+            "inputBg" to p.inputBg, "text" to p.text, "canvasText" to p.canvasText, "mutedText" to p.mutedText,
             "border" to p.border, "primary" to p.primary, "secondary" to p.secondary,
             "accent" to p.accent, "error" to p.error, "success" to p.success
         ).forEach { (field, hex) ->

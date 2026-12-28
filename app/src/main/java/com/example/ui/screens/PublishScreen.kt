@@ -55,6 +55,8 @@ import com.example.data.renderer.FormHtmlRenderer
 import com.example.domain.model.ExtractionQuality
 import com.example.domain.model.FormSchema
 import com.example.domain.model.ThemeCatalog
+import com.example.domain.model.hasUnpublishedDraftChanges
+import com.example.domain.model.hasUnresolvedGridQuestions
 import com.example.ui.components.FormStudioTopBar
 import com.example.ui.components.NoticeBanner
 import com.example.ui.components.QrCodeCard
@@ -85,7 +87,8 @@ fun PublishScreen(
     val activePreset = ThemeCatalog.get(schema.theme.resolvedPresetId)
     val warningsCount = schema.questions.count { it.importStatus != ExtractionQuality.EXTRACTED }
     val hasQuestions = schema.questions.isNotEmpty()
-    val hasUnpublishedDraftHint = longUrl != null && project != null && schema.updatedAt > project.updatedAt
+    val hasUnresolvedGrids = schema.hasUnresolvedGridQuestions()
+    val hasUnpublishedDraftHint = schema.hasUnpublishedDraftChanges(project)
 
     Column(modifier = Modifier.fillMaxSize()) {
         FormStudioTopBar(title = "النشر والروابط", onBack = onBack)
@@ -123,6 +126,7 @@ fun PublishScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("فحص الجاهزية قبل النشر", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                     CheckRow(ok = hasQuestions, text = if (hasQuestions) "المخطط جاهز ويحتوي على ${schema.questions.size} عنصر" else "أضف سؤالًا واحدًا على الأقل قبل النشر")
+                    CheckRow(ok = !hasUnresolvedGrids, text = if (!hasUnresolvedGrids) "لا توجد أسئلة شبكة (Grid) غير محوّلة" else "يوجد سؤال شبكة غير محوّل — حوّله لأسئلة مستقلة من المحرر قبل النشر")
                     CheckRow(ok = warningsCount == 0, text = if (warningsCount == 0) "لا توجد عناصر غير مؤكدة أو تحذيرات استيراد" else "يوجد $warningsCount عنصر يحتاج مراجعة (تحذير استيراد)")
                     CheckRow(ok = isBackendConfigured, text = if (isBackendConfigured) "ربط Google Apps Script مفعّل" else "إعدادات Apps Script / ADMIN_TOKEN غير مكتملة")
                     CheckRow(
@@ -161,7 +165,7 @@ fun PublishScreen(
 
                     Button(
                         onClick = onPublish,
-                        enabled = !publishState.isBusy && isBackendConfigured && hasQuestions,
+                        enabled = !publishState.isBusy && isBackendConfigured && hasQuestions && !hasUnresolvedGrids,
                         modifier = Modifier.fillMaxWidth().height(52.dp).testTag("publish_action_button"),
                         shape = MaterialTheme.shapes.medium
                     ) {

@@ -292,11 +292,11 @@ class GoogleFormsParser {
                     questions.add(
                         FormQuestion(
                             id = stableQid,
-                            type = QuestionType.SHORT_ANSWER,
+                            type = if (extractedValidation.isNumericRule) QuestionType.NUMBER else QuestionType.SHORT_ANSWER,
                             title = qTitle,
                             description = qDesc,
                             required = isRequired,
-                            validation = extractedValidation
+                            validation = extractedValidation.rule
                         )
                     )
                     fullCount++
@@ -309,7 +309,7 @@ class GoogleFormsParser {
                             title = qTitle,
                             description = qDesc,
                             required = isRequired,
-                            validation = extractedValidation
+                            validation = extractedValidation.rule
                         )
                     )
                     fullCount++
@@ -351,7 +351,7 @@ class GoogleFormsParser {
                             required = isRequired,
                             options = optionsList,
                             allowOtherOption = allowOther,
-                            validation = extractedValidation
+                            validation = extractedValidation.rule
                         )
                     )
                     fullCount++
@@ -508,8 +508,13 @@ class GoogleFormsParser {
         )
     }
 
-    private fun extractValidationRule(entryArray: JSONArray?): ValidationRule {
-        val rulesArr = entryArray?.optJSONArray(4)?.optJSONArray(0) ?: return ValidationRule()
+    private data class ParsedValidation(
+        val rule: ValidationRule,
+        val isNumericRule: Boolean = false
+    )
+
+    private fun extractValidationRule(entryArray: JSONArray?): ParsedValidation {
+        val rulesArr = entryArray?.optJSONArray(4)?.optJSONArray(0) ?: return ParsedValidation(ValidationRule())
         val category = rulesArr.optInt(0, -1)
         val subType = rulesArr.optInt(1, -1)
         val args = rulesArr.optJSONArray(2)
@@ -518,28 +523,37 @@ class GoogleFormsParser {
 
         return when (category) {
             2 -> when (subType) { // Text validation
-                102 -> ValidationRule(textFormat = TextFormatType.EMAIL)
-                103 -> ValidationRule(textFormat = TextFormatType.URL)
-                else -> ValidationRule()
+                102 -> ParsedValidation(ValidationRule(textFormat = TextFormatType.EMAIL))
+                103 -> ParsedValidation(ValidationRule(textFormat = TextFormatType.URL))
+                else -> ParsedValidation(ValidationRule())
             }
             6 -> when (subType) { // Length validation
-                202 -> ValidationRule(maxLength = firstArg?.toInt())
-                203 -> ValidationRule(minLength = firstArg?.toInt())
-                else -> ValidationRule()
+                202 -> ParsedValidation(ValidationRule(maxLength = firstArg?.toInt()))
+                203 -> ParsedValidation(ValidationRule(minLength = firstArg?.toInt()))
+                else -> ParsedValidation(ValidationRule())
             }
-            1 -> when (subType) { // Number validation
-                1, 2 -> ValidationRule(minNumber = firstArg)
-                3, 4 -> ValidationRule(maxNumber = firstArg)
-                7 -> ValidationRule(minNumber = firstArg, maxNumber = secondArg)
-                else -> ValidationRule()
+            1 -> { // Number validation
+                val rule = when (subType) {
+                    1, 2 -> ValidationRule(minNumber = firstArg)
+                    3, 4 -> ValidationRule(maxNumber = firstArg)
+                    5 -> ValidationRule(minNumber = firstArg, maxNumber = firstArg)
+                    7 -> ValidationRule(minNumber = firstArg, maxNumber = secondArg)
+                    9 -> ValidationRule()
+                    10 -> ValidationRule(allowDecimal = false)
+                    else -> ValidationRule()
+                }
+                ParsedValidation(
+                    rule = rule,
+                    isNumericRule = subType in setOf(1, 2, 3, 4, 5, 7, 9, 10)
+                )
             }
             7 -> when (subType) { // Checkbox count
-                200 -> ValidationRule(minChoices = firstArg?.toInt())
-                201 -> ValidationRule(maxChoices = firstArg?.toInt())
-                204 -> ValidationRule(minChoices = firstArg?.toInt(), maxChoices = firstArg?.toInt())
-                else -> ValidationRule()
+                200 -> ParsedValidation(ValidationRule(minChoices = firstArg?.toInt()))
+                201 -> ParsedValidation(ValidationRule(maxChoices = firstArg?.toInt()))
+                204 -> ParsedValidation(ValidationRule(minChoices = firstArg?.toInt(), maxChoices = firstArg?.toInt()))
+                else -> ParsedValidation(ValidationRule())
             }
-            else -> ValidationRule()
+            else -> ParsedValidation(ValidationRule())
         }
     }
 

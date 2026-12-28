@@ -19,7 +19,7 @@ internal object ThemeCatalogClassicGraphic {
             layoutPreset = FormLayoutPreset.LAYOUT_STANDARD, recipeId = SceneRecipeId.TERMINAL_CONSOLE,
             palette = ThemePaletteV3(
                 canvas = "#070B09", canvasAlt = "#0D1510", surface = "#101A14", inputBg = "#050807",
-                text = "#DCFCE7", mutedText = "#86EFAC", border = "#1F4D32",
+                text = "#DCFCE7", mutedText = "#86EFAC", border = "#4A6F59",
                 primary = "#22C55E", secondary = "#10B981", accent = "#4ADE80",
                 error = "#F87171", success = "#4ADE80"
             ),
@@ -39,9 +39,9 @@ internal object ThemeCatalogClassicGraphic {
             layoutPreset = FormLayoutPreset.LAYOUT_STANDARD, recipeId = SceneRecipeId.SILENT_GALLERY,
             palette = ThemePaletteV3(
                 canvas = "#FAFAFA", canvasAlt = "#F3F4F6", surface = "#FFFFFF", inputBg = "#FFFFFF",
-                text = "#1F2937", mutedText = "#4B5563", border = "#E5E7EB",
+                text = "#1F2937", mutedText = "#4B5563", border = "#8D929C",
                 primary = "#1F3D4F", secondary = "#335C73", accent = "#0E7490",
-                error = "#DC2626", success = "#059669"
+                error = "#DC2626", success = "#05855E"
             ),
             geometry = ThemeGeometryV3(8, 1f, 22, 60, 80, 0),
             material = ThemeMaterialV3("flat", 1f, 0f, "none"),
@@ -59,7 +59,7 @@ internal object ThemeCatalogClassicGraphic {
             layoutPreset = FormLayoutPreset.LAYOUT_STANDARD, recipeId = SceneRecipeId.FROSTED_PANELS,
             palette = ThemePaletteV3(
                 canvas = "#10213D", canvasAlt = "#172A46", surface = "#1C3554", inputBg = "#132842",
-                text = "#F0F9FF", mutedText = "#BAE6FD", border = "#4778A8",
+                text = "#F0F9FF", mutedText = "#BAE6FD", border = "#5683AF",
                 primary = "#38BDF8", secondary = "#0EA5E9", accent = "#64C9D8",
                 error = "#FDA4AF", success = "#6EE7B7"
             ),
@@ -80,9 +80,9 @@ internal object ThemeCatalogClassicGraphic {
             layoutPreset = FormLayoutPreset.LAYOUT_STANDARD, recipeId = SceneRecipeId.SOFT_EXTRUDE,
             palette = ThemePaletteV3(
                 canvas = "#E7EBEF", canvasAlt = "#DCE2E9", surface = "#ECF0F4", inputBg = "#E1E6EC",
-                text = "#243442", mutedText = "#526777", border = "#C5CFD9",
+                text = "#243442", mutedText = "#526777", border = "#798290",
                 primary = "#3B5BDB", secondary = "#4C6EF5", accent = "#228BE6",
-                error = "#DC2626", success = "#059669"
+                error = "#D02525", success = "#057B58"
             ),
             geometry = ThemeGeometryV3(16, 1f, 20, 90, 110, 6),
             material = ThemeMaterialV3("matte", 0.78f, 0f, "7px 7px 14px #BEC6CF, -7px -7px 14px #FFFFFF"),
@@ -141,7 +141,7 @@ internal object ThemeCatalogClassicGraphic {
             palette = ThemePaletteV3(
                 canvas = "#15152B", canvasAlt = "#1D1D3B", surface = "#232346", inputBg = "#111124",
                 text = "#F8FAFC", mutedText = "#CBD5E1", border = "#F5D76E",
-                primary = "#2C8B75", secondary = "#E87578", accent = "#F5D76E",
+                primary = "#34907B", secondary = "#E87578", accent = "#F5D76E",
                 error = "#FF7B7B", success = "#5CE0A8"
             ),
             geometry = ThemeGeometryV3(0, 3f, 18, 120, 145, 4),
@@ -160,9 +160,9 @@ internal object ThemeCatalogClassicGraphic {
             layoutPreset = FormLayoutPreset.LAYOUT_STANDARD, recipeId = SceneRecipeId.PASTEL_CLAY_BLOBS,
             palette = ThemePaletteV3(
                 canvas = "#F5EFFF", canvasAlt = "#EDE4FF", surface = "#FFFFFF", inputBg = "#FAF7FF",
-                text = "#35285A", mutedText = "#6E5A85", border = "#D8C6F8",
+                text = "#35285A", mutedText = "#6E5A85", border = "#9289B0",
                 primary = "#7C5CE0", secondary = "#FF8E7A", accent = "#C9B6F2",
-                error = "#DC2626", success = "#059669"
+                error = "#DC2626", success = "#05855E"
             ),
             geometry = ThemeGeometryV3(24, 1.5f, 20, 115, 140, 8),
             material = ThemeMaterialV3("clay", 0.72f, 0f, "0 12px 24px rgba(124,92,224,0.18), inset 0 -3px 0 rgba(124,92,224,0.12)"),
@@ -180,9 +180,9 @@ internal object ThemeCatalogClassicGraphic {
             layoutPreset = FormLayoutPreset.BENTO_GRID, recipeId = SceneRecipeId.BENTO_MODULES,
             palette = ThemePaletteV3(
                 canvas = "#F3F5F8", canvasAlt = "#E9EDF2", surface = "#FFFFFF", inputBg = "#F8FAFC",
-                text = "#202938", mutedText = "#4B5563", border = "#DCE3EC",
+                text = "#202938", mutedText = "#4B5563", border = "#888F9C",
                 primary = "#4359D6", secondary = "#0EA5E9", accent = "#5C72E8",
-                error = "#DC2626", success = "#059669"
+                error = "#DC2626", success = "#05855E"
             ),
             geometry = ThemeGeometryV3(18, 1f, 16, 100, 120, 2),
             material = ThemeMaterialV3("flat", 0.9f, 0f, "0 2px 10px rgba(32,41,56,0.06)"),
@@ -200,7 +200,7 @@ internal object ThemeCatalogClassicGraphic {
             layoutPreset = FormLayoutPreset.EDITORIAL_COLUMNS, recipeId = SceneRecipeId.MAGAZINE_SPREAD,
             palette = ThemePaletteV3(
                 canvas = "#F8F5EF", canvasAlt = "#EFE9DF", surface = "#FFFDF9", inputBg = "#FFFDF9",
-                text = "#1C1D20", mutedText = "#57534E", border = "#D8D0C4",
+                text = "#1C1D20", mutedText = "#57534E", border = "#949190",
                 primary = "#A33A32", secondary = "#1C1D20", accent = "#A33A32",
                 error = "#B91C1C", success = "#15803D"
             ),
@@ -240,7 +240,7 @@ internal object ThemeCatalogClassicGraphic {
             layoutPreset = FormLayoutPreset.LAYOUT_STANDARD, recipeId = SceneRecipeId.AURORA_RIBBONS,
             palette = ThemePaletteV3(
                 canvas = "#08152D", canvasAlt = "#0D2140", surface = "#10203A", inputBg = "#0A172B",
-                text = "#F1F5F9", mutedText = "#B6D2E8", border = "#2A5075",
+                text = "#F1F5F9", mutedText = "#B6D2E8", border = "#50708E",
                 primary = "#00BFA6", secondary = "#6466F1", accent = "#D36BCE",
                 error = "#FB7185", success = "#34D399"
             ),
@@ -260,9 +260,9 @@ internal object ThemeCatalogClassicGraphic {
             layoutPreset = FormLayoutPreset.LAYOUT_STANDARD, recipeId = SceneRecipeId.Y2K_CHROME_CAPSULE,
             palette = ThemePaletteV3(
                 canvas = "#DCE4F0", canvasAlt = "#C8D5E8", surface = "#F7FAFF", inputBg = "#FFFFFF",
-                text = "#1E293B", mutedText = "#475569", border = "#94A3B8",
+                text = "#1E293B", mutedText = "#475569", border = "#8391A6",
                 primary = "#2563EB", secondary = "#EC4899", accent = "#67C7F3",
-                error = "#DC2626", success = "#059669"
+                error = "#DC2626", success = "#05825C"
             ),
             geometry = ThemeGeometryV3(22, 1.5f, 18, 125, 155, 4),
             material = ThemeMaterialV3("chrome", 0.18f, 0.72f, "0 8px 20px rgba(37,99,235,0.16)"),
@@ -301,7 +301,7 @@ internal object ThemeCatalogClassicGraphic {
             palette = ThemePaletteV3(
                 canvas = "#FFF7EA", canvasAlt = "#FFEED3", surface = "#FFFFFF", inputBg = "#FFFDF8",
                 text = "#1E293B", mutedText = "#475569", border = "#1E293B",
-                primary = "#E04457", secondary = "#39A9A5", accent = "#F6C945",
+                primary = "#E24D5F", secondary = "#39A9A5", accent = "#F6C945",
                 error = "#DC2626", success = "#0F766E"
             ),
             geometry = ThemeGeometryV3(14, 1.8f, 18, 120, 150, 4),
@@ -380,7 +380,7 @@ internal object ThemeCatalogClassicGraphic {
             layoutPreset = FormLayoutPreset.LAYOUT_STANDARD, recipeId = SceneRecipeId.TACTILE_PAPER_BEVEL,
             palette = ThemePaletteV3(
                 canvas = "#E8E1D5", canvasAlt = "#DDD3C2", surface = "#F7F3EB", inputBg = "#FFFDF9",
-                text = "#253849", mutedText = "#4B5D6B", border = "#B8A992",
+                text = "#253849", mutedText = "#4B5D6B", border = "#958A7C",
                 primary = "#64513E", secondary = "#253849", accent = "#8B7355",
                 error = "#B91C1C", success = "#15803D"
             ),

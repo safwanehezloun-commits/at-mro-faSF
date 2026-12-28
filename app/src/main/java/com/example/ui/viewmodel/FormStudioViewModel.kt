@@ -21,6 +21,8 @@ import com.example.domain.model.ImportResult
 import com.example.domain.model.LayoutDirectionMode
 import com.example.domain.model.QuestionType
 import com.example.domain.model.ThemePresetId
+import com.example.domain.model.convertGridQuestionToRows
+import com.example.domain.model.hasUnresolvedGridQuestions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +76,7 @@ data class MainUiState(
     val activeSchema: FormSchema? = null,
     val activeProject: FormProjectEntity? = null,
     val pendingImportReport: ImportReport? = null,
+    val importCollisionProject: FormProjectEntity? = null,
     val corruptedSchema: CorruptedSchemaState? = null,
     val importState: ImportUiState = ImportUiState(),
     val publishState: BackendActionState = BackendActionState(),
@@ -107,17 +110,29 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
     private val undoStack = ArrayDeque<FormSchema>()
     private val redoStack = ArrayDeque<FormSchema>()
     private val maxHistorySteps = 30
+    private var lastUndoGroup: String? = null
+    private var lastUndoAtMs: Long = 0L
 
     private fun clearHistory() {
         undoStack.clear()
         redoStack.clear()
+        lastUndoGroup = null
+        lastUndoAtMs = 0L
         _uiState.update { it.copy(canUndo = false, canRedo = false) }
     }
 
-    private fun pushUndoSnapshot(snapshot: FormSchema) {
+    private fun pushUndoSnapshot(snapshot: FormSchema, undoGroup: String? = null, nowMs: Long = System.currentTimeMillis()) {
+        if (undoGroup != null && undoGroup == lastUndoGroup && (nowMs - lastUndoAtMs) in 0L..800L && undoStack.isNotEmpty()) {
+            lastUndoAtMs = nowMs
+            redoStack.clear()
+            _uiState.update { it.copy(canUndo = true, canRedo = false) }
+            return
+        }
         if (undoStack.size >= maxHistorySteps) undoStack.removeFirst()
         undoStack.addLast(snapshot)
         redoStack.clear()
+        lastUndoGroup = undoGroup
+        lastUndoAtMs = nowMs
         _uiState.update { it.copy(canUndo = undoStack.isNotEmpty(), canRedo = false) }
     }
 
@@ -293,14 +308,18 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
             }
             when (val result = repository.importGoogleForm(rawUrl)) {
                 is ImportResult.Success -> {
-                    val alreadyExists = projects.value.any { it.formId == result.schema.formId }
+                    val collision = projects.value.firstOrNull {
+                        it.formId == result.schema.formId ||
+                            (!it.sourceUrl.isNullOrBlank() && it.sourceUrl == result.report.resolvedUrl)
+                    } ?: repository.getProject(result.schema.formId)
                     _uiState.update {
                         it.copy(
                             importState = it.importState.copy(isLoading = false),
                             activeSchema = result.schema,
                             activeProject = null,
                             pendingImportReport = result.report,
-                            snackbarMessage = if (alreadyExists) "تنبيه: سبق استيراد هذا الرابط؛ الحفظ سيحدّث المشروع الحالي." else null,
+                            importCollisionProject = collision,
+                            snackbarMessage = if (collision != null) "تنبيه: هذا الرابط مستورد مسبقًا — اختر حفظ نسخة جديدة أو الاستبدال." else null,
                             currentRoute = AppRoute.IMPORT_REVIEW,
                             backStack = it.backStack + AppRoute.IMPORT
                         )
@@ -322,13 +341,71 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
         }
     }
 
+    internal fun stageImportedSchemaForTest(schema: FormSchema, collisionProject: FormProjectEntity?) {
+        _uiState.update {
+            it.copy(
+                activeSchema = schema,
+                pendingImportReport = schema.sourceImportReport,
+                importCollisionProject = collisionProject
+            )
+        }
+    }
+
     fun acceptImportAndEdit() {
+        val state = _uiState.value
+        if (state.importCollisionProject != null) {
+            acceptImportAsNewCopy()
+        } else {
+            acceptImportOverwriteExisting()
+        }
+    }
+
+    fun acceptImportAsNewCopy() {
         val schema = _uiState.value.activeSchema ?: return
+        val baseTitle = schema.title.ifBlank { "نموذج مستورد" }
+        val newTitle = if (_uiState.value.importCollisionProject != null && !baseTitle.endsWith("(نسخة جديدة)")) {
+            "$baseTitle (نسخة جديدة)"
+        } else {
+            baseTitle
+        }
+        val copied = schema.copy(
+            formId = "fs_${UUID.randomUUID().toString().replace("-", "").take(12)}",
+            title = newTitle,
+            status = com.example.domain.model.FormStatus.DRAFT,
+            schemaVersion = 1,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
         viewModelScope.launch {
-            val saved = repository.saveSchema(schema)
+            val saved = repository.saveSchema(copied)
             _uiState.update {
                 it.copy(
+                    activeSchema = copied,
                     activeProject = saved,
+                    importCollisionProject = null,
+                    snackbarMessage = "تم حفظ نسخة مستقلة جديدة في مشاريعك.",
+                    currentRoute = AppRoute.EDITOR,
+                    backStack = listOf(AppRoute.HOME)
+                )
+            }
+        }
+    }
+
+    fun acceptImportOverwriteExisting() {
+        val schema = _uiState.value.activeSchema ?: return
+        val collisionId = _uiState.value.importCollisionProject?.formId
+        val targetSchema = if (!collisionId.isNullOrBlank() && schema.formId != collisionId) {
+            schema.copy(formId = collisionId)
+        } else {
+            schema
+        }
+        viewModelScope.launch {
+            val saved = repository.saveSchema(targetSchema)
+            _uiState.update {
+                it.copy(
+                    activeSchema = targetSchema,
+                    activeProject = saved,
+                    importCollisionProject = null,
                     snackbarMessage = "تم حفظ النموذج المستورد في مشاريعك.",
                     currentRoute = AppRoute.EDITOR,
                     backStack = listOf(AppRoute.HOME)
@@ -337,11 +414,17 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
         }
     }
 
-    fun updateActiveSchema(persistImmediately: Boolean = true, recordUndo: Boolean = true, transform: (FormSchema) -> FormSchema) {
+    fun updateActiveSchema(
+        persistImmediately: Boolean = true,
+        recordUndo: Boolean = true,
+        undoGroup: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+        transform: (FormSchema) -> FormSchema
+    ) {
         val current = _uiState.value.activeSchema ?: return
-        val updated = transform(current).copy(updatedAt = System.currentTimeMillis())
+        val updated = transform(current).copy(updatedAt = nowMs)
         if (updated == current) return
-        if (recordUndo) pushUndoSnapshot(current)
+        if (recordUndo) pushUndoSnapshot(current, undoGroup = undoGroup, nowMs = nowMs)
         _uiState.update { it.copy(activeSchema = updated, autosaveState = if (persistImmediately) AutosaveState.SAVING else it.autosaveState) }
         if (persistImmediately) {
             viewModelScope.launch {
@@ -354,6 +437,8 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
     fun undo() {
         val current = _uiState.value.activeSchema ?: return
         val prev = undoStack.removeLastOrNull() ?: return
+        lastUndoGroup = null
+        lastUndoAtMs = 0L
         if (redoStack.size >= maxHistorySteps) redoStack.removeFirst()
         redoStack.addLast(current)
         _uiState.update {
@@ -373,6 +458,8 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
     fun redo() {
         val current = _uiState.value.activeSchema ?: return
         val next = redoStack.removeLastOrNull() ?: return
+        lastUndoGroup = null
+        lastUndoAtMs = 0L
         if (undoStack.size >= maxHistorySteps) undoStack.removeFirst()
         undoStack.addLast(current)
         _uiState.update {
@@ -513,6 +600,10 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
         }
     }
 
+    fun convertGridQuestionToRows(questionId: String) {
+        updateActiveSchema { it.convertGridQuestionToRows(questionId) }
+    }
+
     fun getActiveSchemaJson(): String {
         val schema = _uiState.value.activeSchema ?: return "{}"
         return repository.serializeSchema(schema)
@@ -520,6 +611,18 @@ class FormStudioViewModel(private val repository: FormStudioRepository) : ViewMo
 
     fun publishActiveForm() {
         val schema = _uiState.value.activeSchema ?: return
+        if (schema.hasUnresolvedGridQuestions()) {
+            _uiState.update {
+                it.copy(
+                    publishState = BackendActionState(
+                        isBusy = false,
+                        message = "لا يمكن النشر قبل تحويل أسئلة الشبكة (Grid) إلى أسئلة مستقلة أو حذفها حتى لا تضيع الصفوف.",
+                        isError = true
+                    )
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(publishState = BackendActionState(isBusy = true)) }
             repository.saveSchema(schema)

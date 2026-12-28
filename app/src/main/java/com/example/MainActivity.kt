@@ -255,8 +255,11 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                                 ImportReviewScreen(
                                     schema = schema,
                                     report = uiState.pendingImportReport,
-                                    onAcceptAndEdit = viewModel::acceptImportAndEdit,
-                                    onBack = { viewModel.navigateBack() }
+                                    onAcceptAndEdit = viewModel::acceptImportAsNewCopy,
+                                    onBack = { viewModel.navigateBack() },
+                                    existingCollisionProject = uiState.importCollisionProject,
+                                    onAcceptOverwriteExisting = viewModel::acceptImportOverwriteExisting,
+                                    onConvertGridQuestion = viewModel::convertGridQuestionToRows
                                 )
                             } else {
                                 viewModel.navigateTo(AppRoute.HOME, clearStack = true)
@@ -284,6 +287,8 @@ private fun FormStudioRoot(viewModel: FormStudioViewModel) {
                                     autosaveLabel = uiState.autosaveState.labelAr,
                                     onUndo = viewModel::undo,
                                     onRedo = viewModel::redo,
+                                    onConvertGridQuestion = viewModel::convertGridQuestionToRows,
+                                    onUpdateMeta = { grp, tr -> viewModel.updateActiveSchema(undoGroup = grp, transform = tr) },
                                     workflowHeader = {
                                         com.example.ui.components.WorkflowStepperBar(
                                             currentStepIndex = 0,

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -78,6 +79,8 @@ fun FormEditorScreen(
     autosaveLabel: String = "محفوظ تلقائيًا",
     onUndo: () -> Unit = {},
     onRedo: () -> Unit = {},
+    onConvertGridQuestion: ((String) -> Unit)? = null,
+    onUpdateMeta: (group: String, (FormSchema) -> FormSchema) -> Unit = { _, tr -> onUpdateSchema(tr) },
     workflowHeader: (@Composable () -> Unit)? = null
 ) {
     var editingQuestion by remember { mutableStateOf<FormQuestion?>(null) }
@@ -168,13 +171,13 @@ fun FormEditorScreen(
                         }
                         OutlinedTextField(
                             value = schema.title,
-                            onValueChange = { txt -> onUpdateSchema { it.copy(title = txt) } },
+                            onValueChange = { txt -> onUpdateMeta("form_title") { it.copy(title = txt) } },
                             label = { Text("عنوان النموذج") },
                             modifier = Modifier.fillMaxWidth().testTag("editor_title_input")
                         )
                         OutlinedTextField(
                             value = schema.description,
-                            onValueChange = { txt -> onUpdateSchema { it.copy(description = txt) } },
+                            onValueChange = { txt -> onUpdateMeta("form_desc") { it.copy(description = txt) } },
                             label = { Text("وصف النموذج") },
                             minLines = 2,
                             modifier = Modifier.fillMaxWidth()
@@ -271,6 +274,14 @@ fun FormEditorScreen(
                         }
                         if (!q.importWarning.isNullOrBlank()) {
                             Text("⚠ ${q.importWarning}", style = MaterialTheme.typography.bodySmall, color = OnAmberContainer)
+                        }
+                        if (q.gridRows.isNotEmpty() && onConvertGridQuestion != null) {
+                            OutlinedButton(
+                                onClick = { onConvertGridQuestion(q.id) },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("editor_convert_grid_${q.id}")
+                            ) {
+                                Text("تحويل الصفوف (${q.gridRows.size}) لأسئلة مستقلة")
+                            }
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             IconButton(onClick = { editingQuestion = q }) {

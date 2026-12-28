@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,18 +18,26 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.local.FormProjectEntity
 import com.example.domain.model.ExtractionQuality
 import com.example.domain.model.FormSchema
 import com.example.domain.model.ImportReport
@@ -45,8 +54,13 @@ fun ImportReviewScreen(
     schema: FormSchema,
     report: ImportReport?,
     onAcceptAndEdit: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    existingCollisionProject: FormProjectEntity? = null,
+    onAcceptOverwriteExisting: () -> Unit = {},
+    onConvertGridQuestion: ((String) -> Unit)? = null
 ) {
+    var showOverwriteConfirm by remember { mutableStateOf(false) }
+
     Column(modifier = Modifier.fillMaxSize()) {
         FormStudioTopBar(title = "مراجعة تقرير الاستيراد", onBack = onBack)
 
@@ -55,6 +69,15 @@ fun ImportReviewScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (existingCollisionProject != null) {
+                item {
+                    NoticeBanner(
+                        text = "تنبيه تعارض: هذا الرابط مستورد مسبقًا باسم «${existingCollisionProject.title}». لحماية الروابط والردود السابقة سيُحفظ كنسخة مستقلة جديدة، أو يمكنك تأكيد استبدال المشروع السابق.",
+                        isWarning = true
+                    )
+                }
+            }
+
             item {
                 Surface(
                     shape = MaterialTheme.shapes.large,
@@ -162,12 +185,27 @@ fun ImportReviewScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        if (q.gridRows.isNotEmpty()) {
+                            Text(
+                                text = "صفوف الشبكة (${q.gridRows.size}): ${q.gridRows.joinToString(" • ")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         if (!q.importWarning.isNullOrBlank()) {
                             Text(
                                 text = "⚠ ${q.importWarning}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = OnAmberContainer
                             )
+                        }
+                        if (q.gridRows.isNotEmpty() && onConvertGridQuestion != null) {
+                            OutlinedButton(
+                                onClick = { onConvertGridQuestion(q.id) },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("review_convert_grid_${q.id}")
+                            ) {
+                                Text("تحويل الصفوف (${q.gridRows.size}) لأسئلة مستقلة")
+                            }
                         }
                     }
                 }
@@ -178,19 +216,62 @@ fun ImportReviewScreen(
             shadowElevation = 6.dp,
             color = MaterialTheme.colorScheme.surface
         ) {
-            Button(
-                onClick = onAcceptAndEdit,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp)
-                    .height(52.dp)
-                    .testTag("review_accept_edit_button"),
-                shape = MaterialTheme.shapes.medium
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Filled.Edit, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("حفظ المشروع والفتح في المحرر")
+                Button(
+                    onClick = onAcceptAndEdit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("review_accept_edit_button"),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Icon(Icons.Filled.Edit, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (existingCollisionProject != null) "حفظ كنسخة جديدة مستقلة" else "حفظ المشروع والفتح في المحرر")
+                }
+
+                if (existingCollisionProject != null) {
+                    OutlinedButton(
+                        onClick = { showOverwriteConfirm = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("review_overwrite_existing_button"),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Text("استبدال المشروع السابق")
+                    }
+                }
             }
         }
+    }
+
+    if (showOverwriteConfirm && existingCollisionProject != null) {
+        AlertDialog(
+            onDismissRequest = { showOverwriteConfirm = false },
+            title = { Text("تأكيد استبدال المشروع") },
+            text = {
+                Text(
+                    "سيؤدي هذا إلى استبدال الأسئلة والإعدادات المحلية للمشروع «${existingCollisionProject.title}». هل تريد المتابعة أم تفضل الحفظ كنسخة مستقلة؟",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showOverwriteConfirm = false
+                        onAcceptOverwriteExisting()
+                    }
+                ) {
+                    Text("استبدال المشروع")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOverwriteConfirm = false }) { Text("إلغاء") }
+            }
+        )
     }
 }

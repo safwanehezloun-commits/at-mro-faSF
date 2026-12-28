@@ -17,7 +17,8 @@ data class PublishResponseData(
     val longUrl: String,
     val responseSheetUrl: String,
     val driveFolderUrl: String,
-    val schemaVersion: Int
+    val schemaVersion: Int,
+    val status: String? = null
 )
 
 data class RemoteUploadItem(
@@ -60,7 +61,7 @@ sealed interface BackendResult<out T> {
     data class Err(val messageAr: String, val code: String = "UNKNOWN") : BackendResult<Nothing>
 }
 
-class AppsScriptClient {
+open class AppsScriptClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
         .followRedirects(true)
@@ -96,7 +97,7 @@ class AppsScriptClient {
         }
     }
 
-    suspend fun publishForm(
+    open suspend fun publishForm(
         gasWebAppUrl: String,
         adminToken: String,
         formId: String,
@@ -134,7 +135,8 @@ class AppsScriptClient {
                         longUrl = longUrl,
                         responseSheetUrl = sheetUrl,
                         driveFolderUrl = folderUrl,
-                        schemaVersion = d.optInt("schemaVersion", 1)
+                        schemaVersion = d.optInt("schemaVersion", 1),
+                        status = d.optString("status", "").ifBlank { null }
                     )
                 )
             }
@@ -292,7 +294,7 @@ class AppsScriptClient {
     /**
      * Calls is.gd public HTTPS API once on initial publish (optional enhancement; never blocks publish).
      */
-    suspend fun shortenWithIsGd(longUrl: String): String? = withContext(Dispatchers.IO) {
+    open suspend fun shortenWithIsGd(longUrl: String): String? = withContext(Dispatchers.IO) {
         runCatching {
             val encoded = URLEncoder.encode(longUrl, "UTF-8")
             val apiUrl = "https://is.gd/create.php?format=simple&url=$encoded"

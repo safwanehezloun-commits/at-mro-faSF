@@ -20,6 +20,7 @@ data class FormProjectEntity(
     val lastSubmissionAt: Long? = null,
     val questionCount: Int = 0,
     val schemaVersion: Int = 1,
+    val publishedSchemaHash: String? = null,
     val updatedAt: Long = System.currentTimeMillis(),
     val createdAt: Long = System.currentTimeMillis()
 )

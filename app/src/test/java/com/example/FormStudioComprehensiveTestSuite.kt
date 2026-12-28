@@ -561,10 +561,11 @@ class FormStudioComprehensiveTestSuite {
     }
 
     @Test
-    fun t36_renderer_confirmsTouchActionNoneDefectReg018() {
+    fun t36_renderer_allowsVerticalScrollOnInteractiveCanvasesF14() {
         val html = FormHtmlRenderer.buildAppsScriptIndexHtml()
-        // Documents confirmed REG-018 defect: .fs-canvas uses touch-action:none blocking vertical scroll.
-        assertTrue(html.contains("touch-action: none") || html.contains("touch-action:none"))
+        assertTrue(html.contains(".fs-canvas { touch-action: pan-y; }") || html.contains("touch-action: pan-y"))
+        assertFalse(html.contains("touch-action: none"))
+        assertFalse(html.contains("touch-action:none"))
     }
 
     // --- 37-46: ThemeCatalog, Validator, Migration, ContrastGuard ---
@@ -639,27 +640,34 @@ class FormStudioComprehensiveTestSuite {
     }
 
     @Test
-    fun t44_themeCatalog_confirmsFourThemesFailTextOnCanvasReg017() {
-        val failing = ThemeCatalog.allManifests.filter {
-            ThemeContrastGuard.contrastRatio(it.palette.text, it.palette.canvas) < 4.5
-        }.map { it.id }.toSet()
-        assertEquals(
-            setOf(
-                ThemePresetId.PARALLAX_DEPTH,
-                ThemePresetId.IMMERSIVE_WEBGL,
-                ThemePresetId.PHOTOREALISTIC,
-                ThemePresetId.SCROLLYTELLING_3D
-            ),
-            failing
-        )
+    fun t44_themeCatalog_allFiftyThemesPassCanvasTextButtonAndStatusContrastF05() {
+        ThemeCatalog.allManifests.forEach { m ->
+            val p = m.palette
+            val canvasTextRatio = ThemeContrastGuard.contrastRatio(p.canvasText, p.canvas)
+            val canvasAltTextRatio = ThemeContrastGuard.contrastRatio(p.canvasText, p.canvasAlt)
+            val btnFg = ThemeContrastGuard.bestForegroundFor(p.primary)
+            val btnRatio = ThemeContrastGuard.contrastRatio(btnFg, p.primary)
+            val errRatio = ThemeContrastGuard.contrastRatio(p.error, p.surface)
+            val okRatio = ThemeContrastGuard.contrastRatio(p.success, p.surface)
+            assertTrue("Canvas text on canvas failed for ${m.slug}: $canvasTextRatio", canvasTextRatio >= 4.5)
+            assertTrue("Canvas text on canvasAlt failed for ${m.slug}: $canvasAltTextRatio", canvasAltTextRatio >= 4.5)
+            assertTrue("Primary button contrast failed for ${m.slug}: $btnRatio", btnRatio >= 4.5)
+            assertTrue("Error on surface failed for ${m.slug}: $errRatio", errRatio >= 4.5)
+            assertTrue("Success on surface failed for ${m.slug}: $okRatio", okRatio >= 4.5)
+        }
+        val html = FormHtmlRenderer.buildAppsScriptIndexHtml()
+        assertTrue(html.contains("--canvas-text"))
+        assertTrue(html.contains("--btn-fg"))
     }
 
     @Test
-    fun t45_themeCatalog_confirmsBorderVsInputContrastBelowThreeReg050() {
-        val lowBorderCount = ThemeCatalog.allManifests.count {
-            ThemeContrastGuard.contrastRatio(it.palette.border, it.palette.inputBg) < 3.0
+    fun t45_themeCatalog_allFiftyThemesPassBorderContrastThreeToOneF05() {
+        ThemeCatalog.allManifests.forEach { m ->
+            val inputBorderRatio = ThemeContrastGuard.contrastRatio(m.palette.border, m.palette.inputBg)
+            val surfaceBorderRatio = ThemeContrastGuard.contrastRatio(m.palette.border, m.palette.surface)
+            assertTrue("Border vs inputBg < 3.0 for ${m.slug}: $inputBorderRatio", inputBorderRatio >= 3.0)
+            assertTrue("Border vs surface < 3.0 for ${m.slug}: $surfaceBorderRatio", surfaceBorderRatio >= 3.0)
         }
-        assertTrue("Expected significant border contrast gap, got $lowBorderCount", lowBorderCount >= 25)
     }
 
     @Test
@@ -837,16 +845,23 @@ class FormStudioComprehensiveTestSuite {
     }
 
     @Test
-    fun t60_fonts_bundledArabicFontsExistAndConfirmMissingArabicGlyphsReg027() {
+    fun t60_fonts_bundledArabicFontsHaveArabicGlyphsAndWebLoadsThemeFontsF04() {
         val cairo = resolveRepoFile("app/src/main/res/font/cairo.ttf")
         val plex = resolveRepoFile("app/src/main/res/font/ibm_plex_sans_arabic.ttf")
         val mono = resolveRepoFile("app/src/main/res/font/jetbrains_mono.ttf")
         assertTrue(cairo.length() > 10_000 && plex.length() > 10_000 && mono.length() > 10_000)
 
+        val arabicSamples = listOf(0x0627, 0x0628, 0x062A, 0x062C, 0x0633, 0x0645, 0x0646, 0x064A)
         val cairoCps = readTtfCodepoints(cairo)
         val plexCps = readTtfCodepoints(plex)
-        // Documents confirmed P0 defect REG-027: bundled Arabic TTFs lack Arabic Alef (U+0627).
-        assertFalse(cairoCps.contains(0x0627))
-        assertFalse(plexCps.contains(0x0627))
+        arabicSamples.forEach { cp ->
+            assertTrue("cairo.ttf missing Arabic glyph U+${cp.toString(16)}", cairoCps.contains(cp))
+            assertTrue("ibm_plex_sans_arabic.ttf missing Arabic glyph U+${cp.toString(16)}", plexCps.contains(cp))
+        }
+        assertTrue("cairo.ttf missing Latin 'A'", cairoCps.contains('A'.code))
+        assertTrue("ibm_plex_sans_arabic.ttf missing Latin 'A'", plexCps.contains('A'.code))
+
+        val html = FormHtmlRenderer.buildAppsScriptIndexHtml()
+        assertTrue(html.contains("fonts.googleapis.com") && html.contains("Cairo") && html.contains("IBM+Plex+Sans+Arabic"))
     }
 }

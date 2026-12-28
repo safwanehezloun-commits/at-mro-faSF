@@ -43,7 +43,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -148,3 +149,15 @@ dependencies {
 ksp {
   arg("room.schemaLocation", "$projectDir/schemas")
 }
+
+tasks.register<JavaExec>("syncBackendIndexHtml") {
+  dependsOn("compileDebugUnitTestKotlin", "compileDebugKotlin")
+  mainClass.set("com.example.SyncBackendIndexHtml")
+  classpath = files(
+    layout.buildDirectory.dir("intermediates/built_in_kotlinc/debugUnitTest/compileDebugUnitTestKotlin/classes"),
+    layout.buildDirectory.dir("intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes"),
+    configurations.getByName("debugUnitTestRuntimeClasspath")
+  )
+  workingDir = rootDir
+}
+

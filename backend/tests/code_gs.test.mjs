@@ -28,6 +28,7 @@ function makeAppsScriptEnv(options = {}) {
   let failOnSchemaWrite = false;
   let failOnRevisionWrite = false;
   let lockShouldFail = false;
+  const lockEvents = [];
 
   function makeIterator(arr) {
     let i = 0;
@@ -233,8 +234,17 @@ function makeAppsScriptEnv(options = {}) {
     },
     LockService: {
       getScriptLock: () => ({
-        tryLock: () => !lockShouldFail,
-        releaseLock: () => {},
+        tryLock: () => {
+          lockEvents.push('tryLock');
+          return !lockShouldFail;
+        },
+        waitLock: (ms) => {
+          lockEvents.push(`waitLock:${ms}`);
+          if (lockShouldFail) throw new Error('Could not obtain lock');
+        },
+        releaseLock: () => {
+          lockEvents.push('releaseLock');
+        },
       }),
     },
     ScriptApp: {
@@ -321,6 +331,7 @@ function makeAppsScriptEnv(options = {}) {
     cacheTtls,
     triggers,
     logs,
+    lockEvents,
     filesById,
     foldersById,
     spreadsheetsById,
@@ -537,84 +548,115 @@ test('NODE-16: cleanupPendingUploads rejects unauthorized invocation without val
   assert.equal(res.code, 'FORBIDDEN');
 });
 
-// ---- BUG-REPRODUCTION PROBES (Document exact verified bugs in current Code.gs) ----
+// ---- BATCH 3 REGRESSION & FIX TESTS (F09-F13) ----
 
-test('PROBE-BUG-01: Default allowedExtensions omits JPEG despite verifyMagicMime_ supporting it (REG-013)', () => {
+test('F09a: Default allowedExtensions accepts .jpeg as well as .jpg', () => {
   const env = setupReadyEnv();
   parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_test_01', title: 'T', schema: sampleSchema() });
   const up = env.ctx.uploadAllowedFile({ formId: 'fs_test_01', submissionId: 'sub_jpeg', questionId: 'q_file', filename: 'photo.jpeg', base64: JPEG_B64 });
-  assert.equal(up.ok, false, 'Confirmed bug: .jpeg rejected by default allowedExtensions');
-  assert.equal(up.code, 'DISALLOWED_EXTENSION');
+  assert.equal(up.ok, true, 'Expected .jpeg to be accepted by default: ' + up.code);
+  assert.equal(up.mime_type, 'image/jpeg');
+
+  // Even when a saved policy lists only ['JPG'], .jpeg is treated identically
+  const jpgOnlySchema = sampleSchema({
+    formId: 'fs_jpg_only',
+    questions: [
+      { id: 'q_name', type: 'SHORT_ANSWER', title: 'الاسم', required: true },
+      { id: 'q_choice', type: 'MULTIPLE_CHOICE', title: 'اختر', required: true, options: [{ id: 'o1', label: 'نعم' }] },
+      { id: 'q_file', type: 'FILE_UPLOAD', title: 'مرفق', filePolicy: { maxFiles: 2, maxFileSizeMb: 5, allowedExtensions: ['JPG'] } }
+    ]
+  });
+  parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_jpg_only', title: 'JPG Only', schema: jpgOnlySchema });
+  const up2 = env.ctx.uploadAllowedFile({ formId: 'fs_jpg_only', submissionId: 'sub_jpeg2', questionId: 'q_file', filename: 'pic.jpeg', base64: JPEG_B64 });
+  assert.equal(up2.ok, true, 'Expected .jpeg to match JPG policy');
 });
 
-test('PROBE-BUG-02: LINEAR_SCALE scaleMin=0 coerced to 1 via || 1 bug (FLD-034)', () => {
+test('F06: LINEAR_SCALE scaleMin=0 accepts 0 and rejects out-of-range -1', () => {
   const env = setupReadyEnv();
   parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_test_01', title: 'T', schema: sampleSchema() });
-  const res = env.ctx.submitResponse({
+  const okZero = env.ctx.submitResponse({
     formId: 'fs_test_01',
     submissionId: 'sub_scale0',
     formLoadedAt: Date.now() - 5000,
     answers: { q_name: 'أحمد', q_choice: 'نعم', q_scale: '0' },
   });
-  assert.equal(res.ok, false, 'Confirmed bug: scale value 0 rejected when scaleMin is 0');
-  assert.equal(res.code, 'VALIDATION_FAILED');
+  assert.equal(okZero.ok, true);
+  assert.ok(okZero.receiptId);
+  const badNeg = env.ctx.submitResponse({
+    formId: 'fs_test_01',
+    submissionId: 'sub_scale_neg',
+    formLoadedAt: Date.now() - 5000,
+    answers: { q_name: 'أحمد', q_choice: 'نعم', q_scale: '-1' },
+  });
+  assert.equal(badNeg.ok, false);
+  assert.equal(badNeg.code, 'VALIDATION_FAILED');
 });
 
-test('PROBE-BUG-03: NUMBER validation accepts 1e309 (Infinity) because isNaN(Infinity) is false (FLD-015)', () => {
+test('F06b: NUMBER validation rejects 1e309 (Infinity) and NaN', () => {
   const env = setupReadyEnv();
   const err = env.ctx.validateAnswersAgainstSchema_(
     { questions: [{ id: 'q_num', type: 'NUMBER', required: false, validation: {} }] },
     { q_num: '1e309' }, {}, [], null, 's1'
   );
-  assert.equal(err, null, 'Confirmed bug: Infinity accepted as valid NUMBER');
+  assert.notEqual(err, null);
 });
 
-test('PROBE-BUG-04: Required MULTIPLE_CHOICE accepts __OTHER__ with empty other text (FLD-022 / REG-014)', () => {
+test('F08: MULTIPLE_CHOICE and CHECKBOXES reject __OTHER__ when otherText is blank', () => {
   const env = setupReadyEnv();
-  const err = env.ctx.validateAnswersAgainstSchema_(
+  const errMc = env.ctx.validateAnswersAgainstSchema_(
     { questions: [{ id: 'q_c', type: 'MULTIPLE_CHOICE', required: true, allowOtherOption: true, options: [{ id: 'o1', label: 'A' }] }] },
     { q_c: '__OTHER__' }, { q_c: '   ' }, [], null, 's1'
   );
-  assert.equal(err, null, 'Confirmed bug: empty __OTHER__ text passes required check');
+  assert.notEqual(errMc, null);
+  const errCb = env.ctx.validateAnswersAgainstSchema_(
+    { questions: [{ id: 'q_cb', type: 'CHECKBOXES', required: false, allowOtherOption: true, options: [{ id: 'c1', label: 'A' }] }] },
+    { q_cb: ['A', '__OTHER__'] }, { q_cb: '' }, [], null, 's2'
+  );
+  assert.notEqual(errCb, null);
 });
 
-test('PROBE-BUG-05: 0-byte TXT file passes uploadAllowedFile (FLD-045)', () => {
+test('F09b: 0-byte file upload is rejected with EMPTY_FILE', () => {
   const env = setupReadyEnv();
   parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_test_01', title: 'T', schema: sampleSchema() });
   const up = env.ctx.uploadAllowedFile({ formId: 'fs_test_01', submissionId: 'sub_0b', questionId: 'q_file', filename: 'empty.txt', base64: '   ' });
-  assert.equal(up.ok, true, 'Confirmed bug: whitespace base64 decoding to 0 bytes accepted for TXT');
-  assert.equal(up.size_bytes, 0);
+  assert.equal(up.ok, false, '0-byte upload must be rejected');
+  assert.equal(up.code, 'EMPTY_FILE');
 });
 
-test('PROBE-BUG-06: publishForm_ on PAUSED form silently reactivates it to PUBLISHED (RSP-003 / REG-015)', () => {
+test('F10: publishForm_ on PAUSED form preserves PAUSED status instead of reactivating it', () => {
   const env = setupReadyEnv();
   parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_test_01', title: 'T', schema: sampleSchema() });
   parsePost(env, { action: 'setStatus', adminToken: 'secret-token-123', formId: 'fs_test_01', status: 'PAUSED' });
-  parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_test_01', title: 'T2', schema: sampleSchema() });
+  const pubRes = parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_test_01', title: 'T2', schema: sampleSchema() });
+  assert.equal(pubRes.ok, true);
+  assert.equal(pubRes.status, 'PAUSED');
   const rec = env.ctx.findRegistryRow_('fs_test_01');
-  assert.equal(rec.status, 'PUBLISHED', 'Confirmed bug: re-publish overwrites PAUSED status');
+  assert.equal(rec.status, 'PAUSED');
 });
 
-test('PROBE-BUG-07: rollback to v1 then publish creates duplicate v2.json collision (RSP-004 / REG-010)', () => {
+test('F11: rollback to v1 then publish increments monotonically above existing revisions (v4, no v2 collision)', () => {
   const env = setupReadyEnv();
   parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_test_01', title: 'T1', schema: sampleSchema() });
   parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_test_01', title: 'T2', schema: sampleSchema() });
   parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_test_01', title: 'T3', schema: sampleSchema() });
   parsePost(env, { action: 'rollback', adminToken: 'secret-token-123', formId: 'fs_test_01', targetVersion: 1 });
   const p4 = parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_test_01', title: 'T4', schema: sampleSchema() });
-  assert.equal(p4.schemaVersion, 2, 'Confirmed bug: version resets to 2 instead of monotonic 4');
+  assert.equal(p4.ok, true);
+  assert.equal(p4.schemaVersion, 4);
+  const revs = parsePost(env, { action: 'listRevisions', adminToken: 'secret-token-123', formId: 'fs_test_01' });
+  assert.deepEqual(revs.revisions.map(r => r.version), [4, 3, 2, 1]);
 });
 
-test('PROBE-BUG-08: Failed first publish leaves orphan Registry row when schema.json write throws (RSP-005 / REG-011)', () => {
+test('F12: Failed first publish leaves NO orphan Registry row when schema.json write throws', () => {
   const env = setupReadyEnv();
   env.setFailOnSchemaWrite(true);
   const res = parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_orphan', title: 'Orphan', schema: sampleSchema({ formId: 'fs_orphan' }) });
   assert.equal(res.ok, false);
   const orphan = env.ctx.findRegistryRow_('fs_orphan');
-  assert.notEqual(orphan, null, 'Confirmed bug: Registry row left behind after rolled-back publish');
+  assert.equal(orphan, null, 'Registry row must not exist after failed first publish');
 });
 
-test('PROBE-BUG-09: Duplicate uploadTokens inflate upload_count & checkDailyRateLimit_ TTL is 21600s (6h)', () => {
+test('F13a: Duplicate uploadTokens are deduplicated so upload_count equals 1', () => {
   const env = setupReadyEnv();
   parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_test_01', title: 'T', schema: sampleSchema() });
   const up = env.ctx.uploadAllowedFile({ formId: 'fs_test_01', submissionId: 'sub_dup_tk', questionId: 'q_file', filename: 'a.pdf', base64: PDF_B64 });
@@ -628,24 +670,220 @@ test('PROBE-BUG-09: Duplicate uploadTokens inflate upload_count & checkDailyRate
   });
   assert.equal(sub.ok, true);
   const stats = parsePost(env, { action: 'stats', adminToken: 'secret-token-123', formId: 'fs_test_01' });
-  assert.equal(stats.responses[0].upload_count, 2, 'Confirmed bug: duplicate token counted twice');
-  const dailyTtlEntry = Array.from(env.cacheTtls.entries()).find(([k]) => k.startsWith('sub_d_'));
-  assert.equal(dailyTtlEntry?.[1], 21600, 'Confirmed bug: daily rate limit expires after 6h instead of 24h');
+  assert.equal(stats.responses[0].upload_count, 1);
 });
 
-test('PROBE-BUG-10: DROPDOWN branching ignored in computeReachableQuestionIds_ and negative CSV value gets apostrophe', () => {
+test('F13b: getFormStats_ returns uploads matching the current page of newest responses', () => {
   const env = setupReadyEnv();
-  const reachable = env.ctx.computeReachableQuestionIds_(
-    {
-      questions: [
-        { id: 'q1', type: 'DROPDOWN', options: [{ label: 'Skip', goToSectionId: 's2' }] },
-        { id: 'q_skip', type: 'SHORT_ANSWER' },
-        { id: 's2', type: 'SECTION' },
-      ],
-    },
-    { q1: 'Skip' }
-  );
-  assert.equal(!!reachable.q_skip, true, 'Confirmed bug: DROPDOWN jump ignored so skipped question remains reachable');
-  assert.equal(env.ctx.sanitizeCell_('-3.5'), "'-3.5", 'Confirmed trade-off: negative number prefixed with apostrophe in CSV/Sheets');
-  assert.equal(env.ctx.sanitizeCell_('+213555000111'), "'+213555000111", 'Confirmed trade-off: +213 phone prefixed with apostrophe in CSV/Sheets');
+  parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_test_01', title: 'T', schema: sampleSchema() });
+  for (let i = 1; i <= 30; i++) {
+    const sid = 'sub_p_' + String(i).padStart(2, '0');
+    const up = env.ctx.uploadAllowedFile({ formId: 'fs_test_01', submissionId: sid, questionId: 'q_file', filename: 'f' + i + '.pdf', base64: PDF_B64 });
+    assert.equal(up.ok, true);
+    const sub = env.ctx.submitResponse({
+      formId: 'fs_test_01',
+      submissionId: sid,
+      formLoadedAt: Date.now() - 5000,
+      answers: { q_name: 'User ' + i, q_choice: 'نعم' },
+      uploadTokens: [{ fileId: up.file_id, token: up.upload_token, questionId: 'q_file' }],
+    });
+    assert.equal(sub.ok, true);
+  }
+  const stats = parsePost(env, { action: 'stats', adminToken: 'secret-token-123', formId: 'fs_test_01', page: 1, pageSize: 25 });
+  assert.equal(stats.responses.length, 25);
+  assert.equal(stats.responses[0].submission_id, 'sub_p_30');
+  const uploadSubIds = new Set(stats.uploads.map(u => String(u.submission_id)));
+  for (const r of stats.responses) {
+    assert.equal(uploadSubIds.has(r.submission_id), true, 'Missing linked upload in stats.uploads for ' + r.submission_id);
+  }
 });
+
+test('F03: DROPDOWN and MULTIPLE_CHOICE branching + SUBMIT + SECTION exit skip unreachable required questions on both paths', () => {
+  const env = setupReadyEnv();
+  const branchSchema = sampleSchema({
+    formId: 'fs_branch_01',
+    questions: [
+      {
+        id: 'q_route',
+        type: 'DROPDOWN',
+        title: 'المسار',
+        required: true,
+        options: [
+          { id: 'r1', label: 'المسار أ', goToSectionId: 'sec_a' },
+          { id: 'r2', label: 'المسار ب', goToSectionId: 'sec_b' },
+          { id: 'r3', label: 'إنهاء مباشر', goToSectionId: 'SUBMIT' },
+        ],
+      },
+      { id: 'sec_a', type: 'SECTION', title: 'قسم أ', goToSectionId: 'SUBMIT' },
+      { id: 'q_a', type: 'SHORT_ANSWER', title: 'حقل أ', required: true },
+      { id: 'sec_b', type: 'SECTION', title: 'قسم ب' },
+      { id: 'q_b', type: 'SHORT_ANSWER', title: 'حقل ب', required: true },
+    ],
+  });
+  parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_branch_01', title: 'Branch', schema: branchSchema });
+
+  // Path A: q_a required, q_b skipped because sec_a exits to SUBMIT
+  const resA = env.ctx.submitResponse({
+    formId: 'fs_branch_01',
+    submissionId: 'sub_path_a',
+    formLoadedAt: Date.now() - 5000,
+    answers: { q_route: 'المسار أ', q_a: 'قيمة أ' },
+  });
+  assert.equal(resA.ok, true, 'Path A failed: ' + resA.error);
+
+  // Path B: q_b required, q_a skipped
+  const resB = env.ctx.submitResponse({
+    formId: 'fs_branch_01',
+    submissionId: 'sub_path_b',
+    formLoadedAt: Date.now() - 5000,
+    answers: { q_route: 'المسار ب', q_b: 'قيمة ب' },
+  });
+  assert.equal(resB.ok, true, 'Path B failed: ' + resB.error);
+
+  // Direct SUBMIT path: both q_a and q_b skipped
+  const resS = env.ctx.submitResponse({
+    formId: 'fs_branch_01',
+    submissionId: 'sub_path_s',
+    formLoadedAt: Date.now() - 5000,
+    answers: { q_route: 'إنهاء مباشر' },
+  });
+  assert.equal(resS.ok, true, 'Direct SUBMIT failed: ' + resS.error);
+});
+
+test('F01: 1100 invalid submissions do not exhaust daily valid quota or minute quota', () => {
+  const env = setupReadyEnv();
+  parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_test_01', title: 'T', schema: sampleSchema() });
+  for (let i = 0; i < 1100; i++) {
+    const bad = env.ctx.submitResponse({
+      formId: 'fs_test_01',
+      submissionId: 'bad_' + i,
+      formLoadedAt: Date.now() - 5000,
+      answers: { q_choice: 'نعم' }, // missing required q_name
+    });
+    assert.equal(bad.ok, false);
+  }
+  const valid = env.ctx.submitResponse({
+    formId: 'fs_test_01',
+    submissionId: 'valid_after_spam',
+    formLoadedAt: Date.now() - 5000,
+    answers: { q_name: 'طالب مجتهد', q_choice: 'نعم' },
+  });
+  assert.equal(valid.ok, true, 'Valid response must not be blocked after invalid storm: ' + valid.error);
+  assert.ok(valid.receiptId);
+});
+
+test('F02: 60 close submissions in one minute succeed and per-form maxSubmitsPerMinute is honored', () => {
+  const env = setupReadyEnv();
+  parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_test_01', title: 'T', schema: sampleSchema() });
+  for (let i = 0; i < 60; i++) {
+    const res = env.ctx.submitResponse({
+      formId: 'fs_test_01',
+      submissionId: 'class_' + i,
+      formLoadedAt: Date.now() - 5000,
+      answers: { q_name: 'طالب ' + i, q_choice: 'نعم' },
+    });
+    assert.equal(res.ok, true, `Submission ${i + 1}/60 failed: ${res.code} ${res.error}`);
+  }
+
+  // Custom lower cap per form is respected
+  const capped = sampleSchema({ formId: 'fs_capped', maxSubmitsPerMinute: 12 });
+  parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_capped', title: 'Capped', schema: capped });
+  for (let i = 0; i < 12; i++) {
+    const okRes = env.ctx.submitResponse({
+      formId: 'fs_capped',
+      submissionId: 'cap_' + i,
+      formLoadedAt: Date.now() - 5000,
+      answers: { q_name: 'مستخدم ' + i, q_choice: 'لا' },
+    });
+    assert.equal(okRes.ok, true);
+  }
+  const rejected13 = env.ctx.submitResponse({
+    formId: 'fs_capped',
+    submissionId: 'cap_13',
+    formLoadedAt: Date.now() - 5000,
+    answers: { q_name: 'مستخدم 13', q_choice: 'لا' },
+  });
+  assert.equal(rejected13.ok, false);
+  assert.equal(rejected13.code, 'RATE_LIMITED');
+});
+
+test('F07: Retrying an already-saved submissionId returns original receiptId even under rate limit or cold cache', () => {
+  const env = setupReadyEnv();
+  const capped = sampleSchema({ formId: 'fs_f07', maxSubmitsPerMinute: 10 });
+  parsePost(env, { action: 'publish', adminToken: 'secret-token-123', formId: 'fs_f07', title: 'F07', schema: capped });
+
+  const firstPayload = {
+    formId: 'fs_f07',
+    submissionId: 'sub_saved_first',
+    formLoadedAt: Date.now() - 5000,
+    answers: { q_name: 'سارة', q_choice: 'نعم' },
+  };
+  const first = env.ctx.submitResponse(firstPayload);
+  assert.equal(first.ok, true);
+
+  // Fill remaining minute quota (9 more -> total 10/10)
+  for (let i = 0; i < 9; i++) {
+    const fill = env.ctx.submitResponse({
+      formId: 'fs_f07',
+      submissionId: 'sub_fill_' + i,
+      formLoadedAt: Date.now() - 5000,
+      answers: { q_name: 'شخص ' + i, q_choice: 'لا' },
+    });
+    assert.equal(fill.ok, true);
+  }
+
+  // Confirm minute quota is genuinely saturated for a brand-new submission
+  const overCap = env.ctx.submitResponse({
+    formId: 'fs_f07',
+    submissionId: 'sub_over_cap',
+    formLoadedAt: Date.now() - 5000,
+    answers: { q_name: 'جديد', q_choice: 'نعم' },
+  });
+  assert.equal(overCap.ok, false);
+  assert.equal(overCap.code, 'RATE_LIMITED');
+
+  // Simulate cold ScriptCache for the original dedupe key AND rate limit saturated
+  env.cache.delete('sub_fs_f07:sub_saved_first');
+  const retry = env.ctx.submitResponse(firstPayload);
+  assert.equal(retry.ok, true, 'Retry of saved response must not fail with RATE_LIMITED: ' + retry.code);
+  assert.equal(retry.duplicate, true);
+  assert.equal(retry.receiptId, first.receiptId);
+});
+
+test('F24: publishForm_ and rollbackRevision_ acquire and release LockService script lock', () => {
+  const env = setupReadyEnv();
+  env.lockEvents.length = 0;
+
+  const pub1 = parsePost(env, {
+    action: 'publish',
+    adminToken: 'secret-token-123',
+    formId: 'fs_f24',
+    title: 'V1',
+    schema: sampleSchema({ formId: 'fs_f24', title: 'V1' }),
+  });
+  assert.equal(pub1.ok, true);
+  assert.ok(env.lockEvents.some((e) => e.startsWith('waitLock:')), 'publishForm_ must acquire waitLock');
+  assert.ok(env.lockEvents.includes('releaseLock'), 'publishForm_ must release lock in finally');
+
+  const pub2 = parsePost(env, {
+    action: 'publish',
+    adminToken: 'secret-token-123',
+    formId: 'fs_f24',
+    title: 'V2',
+    schema: sampleSchema({ formId: 'fs_f24', title: 'V2' }),
+  });
+  assert.equal(pub2.ok, true);
+
+  env.lockEvents.length = 0;
+  const rb = parsePost(env, {
+    action: 'rollback',
+    adminToken: 'secret-token-123',
+    formId: 'fs_f24',
+    targetVersion: 1,
+  });
+  assert.equal(rb.ok, true);
+  assert.ok(env.lockEvents.some((e) => e.startsWith('waitLock:')), 'rollbackRevision_ must acquire waitLock');
+  assert.ok(env.lockEvents.includes('releaseLock'), 'rollbackRevision_ must release lock in finally');
+});
+
+

@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.ChoiceOption
 import com.example.domain.model.DateTimeMode
@@ -67,6 +68,16 @@ fun QuestionEditDialog(
     var dateMode by remember { mutableStateOf(initial.dateTimeMode) }
     var maxFilesText by remember { mutableStateOf(initial.filePolicy.maxFiles.toString()) }
     var maxFileMbText by remember { mutableStateOf(initial.filePolicy.maxFileSizeMb.toString()) }
+
+    val parsedScaleMin = scaleMinText.toIntOrNull()
+    val parsedScaleMax = scaleMaxText.toIntOrNull()
+    val isScaleInvalid = type == QuestionType.LINEAR_SCALE && (
+        parsedScaleMin == null ||
+            parsedScaleMax == null ||
+            parsedScaleMin !in 0..5 ||
+            parsedScaleMax !in 2..10 ||
+            parsedScaleMin >= parsedScaleMax
+        )
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -221,13 +232,23 @@ fun QuestionEditDialog(
                                 value = scaleMinText,
                                 onValueChange = { scaleMinText = it.filter(Char::isDigit) },
                                 label = { Text("من") },
-                                modifier = Modifier.weight(1f)
+                                isError = isScaleInvalid,
+                                modifier = Modifier.weight(1f).testTag("scale_min_input")
                             )
                             OutlinedTextField(
                                 value = scaleMaxText,
                                 onValueChange = { scaleMaxText = it.filter(Char::isDigit) },
                                 label = { Text("إلى") },
-                                modifier = Modifier.weight(1f)
+                                isError = isScaleInvalid,
+                                modifier = Modifier.weight(1f).testTag("scale_max_input")
+                            )
+                        }
+                        if (isScaleInvalid) {
+                            Text(
+                                text = "يجب أن تكون قيمة البداية (0..5) أصغر من قيمة النهاية (2..10).",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.testTag("scale_range_error")
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -272,6 +293,8 @@ fun QuestionEditDialog(
         },
         confirmButton = {
             Button(
+                enabled = !isScaleInvalid,
+                modifier = Modifier.testTag("question_edit_save_button"),
                 onClick = {
                     val updated = initial.copy(
                         type = type,
@@ -282,8 +305,8 @@ fun QuestionEditDialog(
                         options = options,
                         allowOtherOption = allowOther,
                         dateTimeMode = dateMode,
-                        scaleMin = (scaleMinText.toIntOrNull() ?: 1).coerceIn(0, 5),
-                        scaleMax = (scaleMaxText.toIntOrNull() ?: 5).coerceIn(2, 10),
+                        scaleMin = (parsedScaleMin ?: 1).coerceIn(0, 5),
+                        scaleMax = (parsedScaleMax ?: 5).coerceIn(2, 10),
                         scaleMinLabel = scaleMinLabel.trim(),
                         scaleMaxLabel = scaleMaxLabel.trim(),
                         validation = initial.validation.copy(

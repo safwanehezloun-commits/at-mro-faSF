@@ -16,7 +16,7 @@ const ALLOWED_STATUSES = ['DRAFT', 'PUBLISHED', 'PAUSED'];
 const BLOCKED_EXTS = ['EXE','APK','SH','JS','BAT','CMD','MSI','PS1','DLL','JAR','VBS','HTA','PHP','PY','SCR','COM'];
 const MAX_UPLOAD_RATE_PER_SESSION_MIN = 12;
 const MAX_UPLOAD_RATE_PER_FORM_MIN = 80;
-const MAX_SUBMIT_RATE_PER_FORM_MIN = 30;
+const DEFAULT_MAX_SUBMIT_RATE_PER_FORM_MIN = 120;
 const MAX_SUBMIT_RATE_PER_FORM_DAY = 1000;
 const MAX_SUBMIT_PAYLOAD_BYTES = 100 * 1024;
 const MAX_ANSWER_LEN = 5000;
@@ -149,6 +149,7 @@ function buildPublicSchema_(schema) {
     if (q.scaleMax !== undefined) pub.scaleMax = q.scaleMax;
     if (q.scaleMinLabel) pub.scaleMinLabel = q.scaleMinLabel;
     if (q.scaleMaxLabel) pub.scaleMaxLabel = q.scaleMaxLabel;
+    if (q.goToSectionId) pub.goToSectionId = q.goToSectionId;
     if (q.filePolicy) {
       pub.filePolicy = {
         maxFiles: q.filePolicy.maxFiles,
@@ -204,7 +205,7 @@ function uploadAllowedFile(payload) {
     const maxFiles = Math.min(Math.max(Number(policy.maxFiles || 3), 1), 10);
     const maxMb = Math.min(Math.max(Number(policy.maxFileSizeMb || 10), 1), 25);
     const maxBytes = maxMb * 1024 * 1024;
-    const allowedExts = (policy.allowedExtensions || ['PDF','DOCX','XLSX','PPTX','JPG','PNG','TXT','CSV'])
+    const allowedExts = (policy.allowedExtensions || ['PDF','DOCX','XLSX','PPTX','JPG','JPEG','PNG','TXT','CSV'])
       .map(function(x){ return String(x).toUpperCase().trim(); })
       .filter(function(x){ return x && BLOCKED_EXTS.indexOf(x) === -1; });
 
@@ -213,18 +214,27 @@ function uploadAllowedFile(payload) {
       return { ok: false, error: 'Filename contains a blocked double extension.', code: 'DOUBLE_EXTENSION_BLOCKED' };
     }
     const ext = (rawName.split('.').pop() || '').toUpperCase();
-    if (!ext || BLOCKED_EXTS.indexOf(ext) !== -1 || allowedExts.indexOf(ext) === -1) {
+    const extAllowed = allowedExts.indexOf(ext) !== -1 ||
+      (ext === 'JPEG' && allowedExts.indexOf('JPG') !== -1) ||
+      (ext === 'JPG' && allowedExts.indexOf('JPEG') !== -1);
+    if (!ext || BLOCKED_EXTS.indexOf(ext) !== -1 || !extAllowed) {
       return { ok: false, error: 'File type not allowed: ' + ext, code: 'DISALLOWED_EXTENSION' };
     }
 
-    const rawBase64 = String(payload.base64 || '');
+    const rawBase64 = String(payload.base64 || '').replace(/\s+/g, '');
+    if (!rawBase64) {
+      return { ok: false, error: 'Uploaded file cannot be empty (0 bytes).', code: 'EMPTY_FILE' };
+    }
     const estimatedBytes = Math.ceil((rawBase64.length * 3) / 4);
-    if (!rawBase64 || estimatedBytes > maxBytes) {
+    if (estimatedBytes > maxBytes) {
       return { ok: false, error: 'File exceeds maximum allowed size (' + maxMb + ' MB).', code: 'FILE_TOO_LARGE' };
     }
 
     // Decode and verify magic bytes OUTSIDE the lock to minimize lock contention.
     const bytes = Utilities.base64Decode(rawBase64);
+    if (!bytes || bytes.length === 0) {
+      return { ok: false, error: 'Uploaded file cannot be empty (0 bytes).', code: 'EMPTY_FILE' };
+    }
     if (bytes.length > maxBytes) {
       return { ok: false, error: 'Decoded file exceeds maximum allowed size.', code: 'FILE_TOO_LARGE' };
     }
@@ -359,15 +369,18 @@ function releaseUpload(payload) {
 function submitResponse(payload) {
   try {
     if (!payload || payload.honeypot) {
+      recordRejectedAttempt_('spam_' + cleanId_(payload && payload.formId));
       return { ok: false, error: 'Request rejected.', code: 'SPAM_REJECTED' };
     }
     if (JSON.stringify(payload).length > MAX_SUBMIT_PAYLOAD_BYTES) {
+      recordRejectedAttempt_('size_' + cleanId_(payload && payload.formId));
       return { ok: false, error: 'Submission payload exceeds 100 KB limit.', code: 'PAYLOAD_TOO_LARGE' };
     }
     const loadedAt = Number(payload.formLoadedAt || 0);
     if (loadedAt > 0) {
       const elapsed = Date.now() - loadedAt;
       if (elapsed >= 0 && elapsed < MIN_FILL_TIME_MS) {
+        recordRejectedAttempt_('fast_' + cleanId_(payload && payload.formId));
         return { ok: false, error: 'Submission rejected: form submitted too quickly.', code: 'SPAM_REJECTED' };
       }
     }
@@ -376,9 +389,6 @@ function submitResponse(payload) {
     if (!formId || !submissionId) {
       return { ok: false, error: 'Invalid formId or submissionId.', code: 'INVALID_REQUEST' };
     }
-
-    checkRateLimit_('sub_f_' + formId, MAX_SUBMIT_RATE_PER_FORM_MIN);
-    checkDailyRateLimit_('sub_d_' + formId, MAX_SUBMIT_RATE_PER_FORM_DAY);
 
     const cache = CacheService.getScriptCache();
     const compositeKey = formId + ':' + submissionId;
@@ -399,6 +409,14 @@ function submitResponse(payload) {
 
     const ss = SpreadsheetApp.openById(rec.sheetId);
     const idempSheet = ensureIdempotencySheet_(ss);
+
+    // F07: Check durable Idempotency BEFORE rate limits so saved retries never fail on cold cache.
+    const preExistingReceipt = findIdempotencyReceipt_(idempSheet, compositeKey);
+    if (preExistingReceipt) {
+      cache.put(dedupeKey, preExistingReceipt, 21600);
+      return { ok: true, receiptId: preExistingReceipt, duplicate: true };
+    }
+
     const respSheet = ss.getSheetByName('Responses');
     const colsSheet = ensureColumnsSheet_(ss);
     const rawSheet = ensureRawSheet_(ss);
@@ -406,9 +424,27 @@ function submitResponse(payload) {
 
     const answers = payload.answers || {};
     const answersOther = payload.answersOther || {};
-    const uploadTokens = Array.isArray(payload.uploadTokens) ? payload.uploadTokens : [];
+    const rawTokens = Array.isArray(payload.uploadTokens) ? payload.uploadTokens : [];
+    const uploadTokens = [];
+    const seenTokenIds = {};
+    rawTokens.forEach(function(tk) {
+      if (!tk || typeof tk !== 'object') return;
+      const fid = String(tk.fileId || '').trim();
+      if (fid) {
+        if (seenTokenIds[fid]) return;
+        seenTokenIds[fid] = true;
+      }
+      uploadTokens.push(tk);
+    });
 
-    // Short critical section covering durable idempotency check, upload token verify, and append.
+    // F01: Validate payload BEFORE counting or enforcing valid-submission quotas.
+    const validationError = validateAnswersAgainstSchema_(schema, answers, answersOther, uploadTokens, uSheet, submissionId);
+    if (validationError) {
+      recordRejectedAttempt_('sub_rej_d_' + formId);
+      return { ok: false, error: validationError, code: 'VALIDATION_FAILED' };
+    }
+
+    // Short critical section covering durable idempotency re-check, valid-only quota check, and append.
     const lock = LockService.getScriptLock();
     if (!lock.tryLock(8000)) {
       return { ok: false, error: 'Server is currently busy; retry in a few seconds.', code: 'RATE_LIMITED' };
@@ -420,9 +456,15 @@ function submitResponse(payload) {
         return { ok: true, receiptId: existingReceipt, duplicate: true };
       }
 
-      const validationError = validateAnswersAgainstSchema_(schema, answers, answersOther, uploadTokens, uSheet, submissionId);
-      if (validationError) {
-        return { ok: false, error: validationError, code: 'VALIDATION_FAILED' };
+      assertDurableDailyQuotaAvailable_(formId, MAX_SUBMIT_RATE_PER_FORM_DAY);
+      checkRateLimit_('sub_f_' + formId, resolveSubmitRateLimitMin_(schema));
+
+      // Re-verify upload tokens inside lock if files are attached to guard against concurrent consume
+      if (uploadTokens.length > 0) {
+        const lockUploadErr = verifyUploadTokensPending_(uSheet, submissionId, uploadTokens);
+        if (lockUploadErr) {
+          return { ok: false, error: lockUploadErr, code: 'VALIDATION_FAILED' };
+        }
       }
 
       // E02: Keep raw values intact in JSON (no leading apostrophe on +213... or -3.5)
@@ -480,6 +522,7 @@ function submitResponse(payload) {
         markUploadsLinked_(uSheet, submissionId, uploadTokens);
       }
 
+      incrementDurableDailyQuota_(formId);
       cache.put(dedupeKey, submissionId, 21600);
       return { ok: true, receiptId: submissionId };
     } finally {
@@ -533,6 +576,16 @@ function cleanupPendingUploads(e) {
 function publishForm_(body) {
   const formId = cleanId_(body.formId);
   if (!formId) throw { message: 'Missing formId', code: 'INVALID_FORM_ID' };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    return publishFormLocked_(formId, body);
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
+  }
+}
+
+function publishFormLocked_(formId, body) {
   const schema = body.schema || {};
   schema.engineVersion = ENGINE_VERSION;
   schema.manifestVersion = MANIFEST_VERSION;
@@ -542,13 +595,16 @@ function publishForm_(body) {
   const formsRoot = getOrCreateSubfolder_(root, 'Forms');
   const rec = findRegistryRow_(formId);
 
-  let folder = null, ss = null, createdNew = false, version = 1;
+  const targetStatus = rec
+    ? (String(rec.status || '').toUpperCase() === 'PAUSED' ? 'PAUSED' : 'PUBLISHED')
+    : 'PUBLISHED';
+  let folder = null, ss = null, createdNew = false, version = 1, revisionsDir = null;
   try {
     if (!rec) {
       createdNew = true;
       folder = formsRoot.createFolder(formId);
       getOrCreateSubfolder_(folder, 'uploads');
-      getOrCreateSubfolder_(folder, 'revisions');
+      revisionsDir = getOrCreateSubfolder_(folder, 'revisions');
       ss = SpreadsheetApp.create('FormStudio_' + title.slice(0, 40));
       const rSheet = ss.getActiveSheet();
       rSheet.setName('Responses');
@@ -559,9 +615,6 @@ function publishForm_(body) {
       ensureUploadsSheet_(ss);
       ensureIdempotencySheet_(ss);
       DriveApp.getFileById(ss.getId()).moveTo(folder);
-      const reg = SpreadsheetApp.openById(props.getProperty('REGISTRY_SHEET_ID')).getSheetByName('Registry');
-      const nowIso = new Date().toISOString();
-      reg.appendRow([formId, sanitizeCell_(title), 'PUBLISHED', folder.getId(), ss.getId(), version, nowIso, nowIso, ENGINE_VERSION]);
     } else {
       folder = DriveApp.getFolderById(rec.folderId);
       ss = SpreadsheetApp.openById(rec.sheetId);
@@ -571,12 +624,20 @@ function publishForm_(body) {
       if (rSheet) syncQuestionColumns_(rSheet, colsSheet, schema);
       ensureUploadsSheet_(ss);
       ensureIdempotencySheet_(ss);
-      version = Number(rec.schemaVersion || 1) + 1;
-      updateRegistryRow_(rec.rowIndex, title, 'PUBLISHED', version);
+      revisionsDir = getOrCreateSubfolder_(folder, 'revisions');
+      let maxExistingRev = 0;
+      const revIt = revisionsDir.getFiles();
+      while (revIt.hasNext()) {
+        const m = /^v(\d+)\.json$/i.exec(revIt.next().getName());
+        if (m) {
+          const n = Number(m[1]);
+          if (n > maxExistingRev) maxExistingRev = n;
+        }
+      }
+      version = Math.max(Number(rec.schemaVersion || 1), maxExistingRev) + 1;
     }
 
-    // Write immutable revision snapshot BEFORE updating live schema.json
-    const revisionsDir = getOrCreateSubfolder_(folder, 'revisions');
+    // Write immutable revision snapshot and live schema.json BEFORE committing Registry row
     schema.publishedRevision = version;
     schema.publishedAt = new Date().toISOString();
     const serialized = JSON.stringify(schema);
@@ -586,9 +647,18 @@ function publishForm_(body) {
     while (oldSchemas.hasNext()) oldSchemas.next().setTrashed(true);
     folder.createFile('schema.json', serialized, MimeType.PLAIN_TEXT);
 
+    if (createdNew) {
+      const reg = SpreadsheetApp.openById(props.getProperty('REGISTRY_SHEET_ID')).getSheetByName('Registry');
+      const nowIso = new Date().toISOString();
+      reg.appendRow([formId, sanitizeCell_(title), targetStatus, folder.getId(), ss.getId(), version, nowIso, nowIso, ENGINE_VERSION]);
+    } else {
+      updateRegistryRow_(rec.rowIndex, title, targetStatus, version);
+    }
+
     const webAppUrl = ScriptApp.getService().getUrl();
     return {
       formId: formId,
+      status: targetStatus,
       longUrl: webAppUrl + '?f=' + encodeURIComponent(formId),
       responseSheetUrl: ss.getUrl(),
       driveFolderUrl: folder.getUrl(),
@@ -626,24 +696,31 @@ function listRevisions_(formId) {
 }
 
 function rollbackRevision_(formId, targetVersion) {
-  const rec = findRegistryRow_(cleanId_(formId));
-  if (!rec) throw { message: 'Form not found', code: 'FORM_NOT_FOUND' };
+  const cleanFormId = cleanId_(formId);
   if (!targetVersion || targetVersion < 1) throw { message: 'Invalid target version number.', code: 'INVALID_VERSION' };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const rec = findRegistryRow_(cleanFormId);
+    if (!rec) throw { message: 'Form not found', code: 'FORM_NOT_FOUND' };
 
-  const folder = DriveApp.getFolderById(rec.folderId);
-  const revDirIt = folder.getFoldersByName('revisions');
-  if (!revDirIt.hasNext()) throw { message: 'No previous revisions found.', code: 'REVISION_NOT_FOUND' };
-  const files = revDirIt.next().getFilesByName('v' + targetVersion + '.json');
-  if (!files.hasNext()) throw { message: 'Requested revision not found: v' + targetVersion, code: 'REVISION_NOT_FOUND' };
+    const folder = DriveApp.getFolderById(rec.folderId);
+    const revDirIt = folder.getFoldersByName('revisions');
+    if (!revDirIt.hasNext()) throw { message: 'No previous revisions found.', code: 'REVISION_NOT_FOUND' };
+    const files = revDirIt.next().getFilesByName('v' + targetVersion + '.json');
+    if (!files.hasNext()) throw { message: 'Requested revision not found: v' + targetVersion, code: 'REVISION_NOT_FOUND' };
 
-  const snapshot = files.next().getBlob().getDataAsString('UTF-8');
-  const parsed = JSON.parse(snapshot);
-  const oldSchemas = folder.getFilesByName('schema.json');
-  while (oldSchemas.hasNext()) oldSchemas.next().setTrashed(true);
-  folder.createFile('schema.json', snapshot, MimeType.PLAIN_TEXT);
+    const snapshot = files.next().getBlob().getDataAsString('UTF-8');
+    const parsed = JSON.parse(snapshot);
+    const oldSchemas = folder.getFilesByName('schema.json');
+    while (oldSchemas.hasNext()) oldSchemas.next().setTrashed(true);
+    folder.createFile('schema.json', snapshot, MimeType.PLAIN_TEXT);
 
-  updateRegistryRow_(rec.rowIndex, String(parsed.title || rec.title), rec.status, targetVersion);
-  return { formId: rec.formId, rolledBackTo: targetVersion, schemaVersion: targetVersion };
+    updateRegistryRow_(rec.rowIndex, String(parsed.title || rec.title), rec.status, targetVersion);
+    return { formId: rec.formId, rolledBackTo: targetVersion, schemaVersion: targetVersion };
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
+  }
 }
 
 function setFormStatus_(formId, status) {
@@ -708,17 +785,33 @@ function getFormStats_(formId, page, pageSize) {
   const totalUploads = Math.max(0, uLast - 1);
   const uploads = [];
   if (totalUploads > 0) {
-    const startIdx = 2 + (safePage - 1) * safeSize;
-    if (startIdx <= uLast) {
-      const fetchRows = Math.min(safeSize, uLast - startIdx + 1);
-      const uValues = uSheet.getRange(startIdx, 1, fetchRows, 9).getValues();
-      uValues.forEach(function(row){
-        uploads.push({
-          file_id: row[0], submission_id: row[1], filename: row[3],
-          mime_type: row[4], size_bytes: row[5], drive_url: row[6],
-          upload_status: row[7] || 'LINKED', uploaded_at: String(row[8])
+    if (responses.length > 0) {
+      const subIdSet = {};
+      responses.forEach(function(r){ subIdSet[String(r.submission_id)] = true; });
+      const uValuesAll = uSheet.getRange(2, 1, totalUploads, 9).getValues();
+      for (let idx = uValuesAll.length - 1; idx >= 0; idx--) {
+        const row = uValuesAll[idx];
+        if (subIdSet[String(row[1])]) {
+          uploads.push({
+            file_id: row[0], submission_id: row[1], filename: row[3],
+            mime_type: row[4], size_bytes: row[5], drive_url: row[6],
+            upload_status: row[7] || 'LINKED', uploaded_at: String(row[8])
+          });
+        }
+      }
+    } else {
+      const startIdx = 2 + (safePage - 1) * safeSize;
+      if (startIdx <= uLast) {
+        const fetchRows = Math.min(safeSize, uLast - startIdx + 1);
+        const uValues = uSheet.getRange(startIdx, 1, fetchRows, 9).getValues();
+        uValues.forEach(function(row){
+          uploads.push({
+            file_id: row[0], submission_id: row[1], filename: row[3],
+            mime_type: row[4], size_bytes: row[5], drive_url: row[6],
+            upload_status: row[7] || 'LINKED', uploaded_at: String(row[8])
+          });
         });
-      });
+      }
     }
   }
 
@@ -754,20 +847,42 @@ function computeReachableQuestionIds_(schema, answers) {
   questions.forEach(function(q, idx){ if (q && q.id) idToIdx[q.id] = idx; });
   const reachable = {};
   const visitedIdx = {};
+  let activeSection = null;
   let idx = 0;
   while (idx >= 0 && idx < questions.length && !visitedIdx[idx]) {
     visitedIdx[idx] = true;
     const q = questions[idx];
     if (!q) break;
+
+    if (q.type === 'SECTION') {
+      if (activeSection && activeSection !== q && activeSection.goToSectionId) {
+        const secExit = String(activeSection.goToSectionId);
+        if (secExit === 'SUBMIT') break;
+        const secTargetIdx = idToIdx[secExit];
+        if (secTargetIdx !== undefined && secTargetIdx > idx) {
+          activeSection = null;
+          idx = secTargetIdx;
+          continue;
+        }
+      }
+      activeSection = q;
+      if (q.id) reachable[q.id] = true;
+      idx++;
+      continue;
+    }
+
     if (q.id) reachable[q.id] = true;
     let jumped = false;
-    if (q.type === 'MULTIPLE_CHOICE' && Array.isArray(q.options)) {
+    if ((q.type === 'MULTIPLE_CHOICE' || q.type === 'DROPDOWN') && Array.isArray(q.options)) {
       const ans = String(answers[q.id] === undefined || answers[q.id] === null ? '' : answers[q.id]).trim();
       if (ans && ans !== '__OTHER__') {
         const opt = q.options.find(function(o){ return String(o.label) === ans; });
         if (opt && opt.goToSectionId) {
-          const targetIdx = idToIdx[String(opt.goToSectionId)];
+          const target = String(opt.goToSectionId);
+          if (target === 'SUBMIT') break;
+          const targetIdx = idToIdx[target];
           if (targetIdx !== undefined && targetIdx > idx) {
+            activeSection = null;
             idx = targetIdx;
             jumped = true;
           }
@@ -779,19 +894,9 @@ function computeReachableQuestionIds_(schema, answers) {
   return reachable;
 }
 
-function validateAnswersAgainstSchema_(schema, answers, answersOther, uploadTokens, uSheet, submissionId) {
-  const questions = schema.questions || [];
-  const knownIds = {};
-  questions.forEach(function(q){ if (q && q.id) knownIds[q.id] = true; });
-  const extraKey = Object.keys(answers).find(function(k){ return !knownIds[k]; });
-  if (extraKey) return 'Unknown field in submission: ' + extraKey;
-  const extraOtherKey = Object.keys(answersOther || {}).find(function(k){ return !knownIds[k]; });
-  if (extraOtherKey) return 'Unknown Other field in submission: ' + extraOtherKey;
-
-  const reachableIds = computeReachableQuestionIds_(schema, answers);
-
-  const uRows = uploadTokens.length > 0 ? uSheet.getDataRange().getValues() : [];
-  // Verify every provided upload token belongs to this submission + question + PENDING status
+function verifyUploadTokensPending_(uSheet, submissionId, uploadTokens) {
+  if (!uploadTokens || uploadTokens.length === 0) return null;
+  const uRows = uSheet.getDataRange().getValues();
   for (let t = 0; t < uploadTokens.length; t++) {
     const tk = uploadTokens[t] || {};
     const matched = uRows.some(function(r, idx){
@@ -805,6 +910,22 @@ function validateAnswersAgainstSchema_(schema, answers, answersOther, uploadToke
     });
     if (!matched) return 'Invalid or expired upload verification token.';
   }
+  return null;
+}
+
+function validateAnswersAgainstSchema_(schema, answers, answersOther, uploadTokens, uSheet, submissionId) {
+  const questions = schema.questions || [];
+  const knownIds = {};
+  questions.forEach(function(q){ if (q && q.id) knownIds[q.id] = true; });
+  const extraKey = Object.keys(answers).find(function(k){ return !knownIds[k]; });
+  if (extraKey) return 'Unknown field in submission: ' + extraKey;
+  const extraOtherKey = Object.keys(answersOther || {}).find(function(k){ return !knownIds[k]; });
+  if (extraOtherKey) return 'Unknown Other field in submission: ' + extraOtherKey;
+
+  const reachableIds = computeReachableQuestionIds_(schema, answers);
+
+  const tokenErr = verifyUploadTokensPending_(uSheet, submissionId, uploadTokens);
+  if (tokenErr) return tokenErr;
 
   for (let i = 0; i < questions.length; i++) {
     const q = questions[i];
@@ -838,7 +959,7 @@ function validateAnswersAgainstSchema_(schema, answers, answersOther, uploadToke
     }
     if (q.type === 'NUMBER') {
       const n = Number(strVal);
-      if (isNaN(n)) return 'Numeric value required: ' + q.id;
+      if (!isFinite(n)) return 'Numeric value required: ' + q.id;
       if (v.allowDecimal === false && !Number.isInteger(n)) return 'Integer value required: ' + q.id;
       if (v.minNumber !== undefined && v.minNumber !== null && n < Number(v.minNumber)) return 'Value below minimum: ' + q.id;
       if (v.maxNumber !== undefined && v.maxNumber !== null && n > Number(v.maxNumber)) return 'Value above maximum: ' + q.id;
@@ -850,6 +971,7 @@ function validateAnswersAgainstSchema_(schema, answers, answersOther, uploadToke
       const allowedOpts = (q.options || []).map(function(o){ return String(o.label); });
       if (strVal === '__OTHER__') {
         if (!q.allowOtherOption) return 'Other option is not enabled: ' + q.id;
+        if (!otherVal) return 'Other option text is required: ' + q.id;
         if (otherVal.length > MAX_OTHER_TEXT_LEN) return 'Other text exceeds maximum length: ' + q.id;
       } else if (allowedOpts.length > 0 && allowedOpts.indexOf(strVal) === -1) {
         return 'Selected value is not a valid option: ' + q.id;
@@ -865,13 +987,16 @@ function validateAnswersAgainstSchema_(schema, answers, answersOther, uploadToke
         return allowedOpts.length > 0 && allowedOpts.indexOf(item) === -1;
       });
       if (bad !== undefined) return 'Disallowed choice selected: ' + q.id;
-      if (arr.indexOf('__OTHER__') !== -1 && otherVal.length > MAX_OTHER_TEXT_LEN) {
-        return 'Other text exceeds maximum length: ' + q.id;
+      if (arr.indexOf('__OTHER__') !== -1) {
+        if (!otherVal) return 'Other option text is required: ' + q.id;
+        if (otherVal.length > MAX_OTHER_TEXT_LEN) return 'Other text exceeds maximum length: ' + q.id;
       }
     }
     if (q.type === 'LINEAR_SCALE') {
+      const sMin = (q.scaleMin !== undefined && q.scaleMin !== null) ? Number(q.scaleMin) : 1;
+      const sMax = (q.scaleMax !== undefined && q.scaleMax !== null) ? Number(q.scaleMax) : 5;
       const n = Number(strVal);
-      if (isNaN(n) || n < Number(q.scaleMin || 1) || n > Number(q.scaleMax || 5)) return 'Scale value out of range: ' + q.id;
+      if (!isFinite(n) || !Number.isInteger(n) || n < sMin || n > sMax) return 'Scale value out of range: ' + q.id;
     }
   }
   return null;
@@ -1019,6 +1144,23 @@ function verifyMagicMime_(bytes, ext) {
   return null;
 }
 
+function resolveSubmitRateLimitMin_(schema) {
+  const raw = Number(schema && schema.maxSubmitsPerMinute);
+  if (isFinite(raw) && raw >= 10 && raw <= 600) {
+    return Math.floor(raw);
+  }
+  return DEFAULT_MAX_SUBMIT_RATE_PER_FORM_MIN;
+}
+
+function recordRejectedAttempt_(key) {
+  try {
+    const bucketKey = key + ':' + Math.floor(Date.now() / 60000);
+    const cache = CacheService.getScriptCache();
+    const count = Number(cache.get(bucketKey) || '0');
+    cache.put(bucketKey, String(count + 1), 90);
+  } catch (e) {}
+}
+
 function checkRateLimit_(key, maxPerMin) {
   const bucketKey = key + ':' + Math.floor(Date.now() / 60000);
   const cache = CacheService.getScriptCache();
@@ -1027,13 +1169,23 @@ function checkRateLimit_(key, maxPerMin) {
   cache.put(bucketKey, String(count + 1), 90);
 }
 
-function checkDailyRateLimit_(key, maxPerDay) {
+function assertDurableDailyQuotaAvailable_(formId, maxPerDay) {
   const day = new Date().toISOString().slice(0, 10);
-  const bucketKey = key + ':' + day;
-  const cache = CacheService.getScriptCache();
-  const count = Number(cache.get(bucketKey) || '0');
+  const propKey = 'quota_d_' + formId;
+  const raw = PropertiesService.getScriptProperties().getProperty(propKey) || '';
+  const parts = raw.split(':');
+  const count = (parts.length === 2 && parts[0] === day) ? Number(parts[1] || '0') : 0;
   if (count >= maxPerDay) throw { message: 'Daily submission limit reached for this form.', code: 'RATE_LIMITED' };
-  cache.put(bucketKey, String(count + 1), 21600);
+}
+
+function incrementDurableDailyQuota_(formId) {
+  const day = new Date().toISOString().slice(0, 10);
+  const propKey = 'quota_d_' + formId;
+  const props = PropertiesService.getScriptProperties();
+  const raw = props.getProperty(propKey) || '';
+  const parts = raw.split(':');
+  const count = (parts.length === 2 && parts[0] === day) ? Number(parts[1] || '0') : 0;
+  props.setProperty(propKey, day + ':' + (count + 1));
 }
 
 function mapErrorPayload_(err) {

@@ -151,7 +151,8 @@ data class ThemeTokens(
     val layoutPreset: FormLayoutPreset = FormLayoutPreset.LAYOUT_STANDARD,
     val shadowCss: String = "0 4px 16px rgba(15,23,42,0.08)",
     val recipeId: SceneRecipeId = SceneRecipeId.SILENT_GALLERY,
-    val fallbackNoteAr: String? = null
+    val fallbackNoteAr: String? = null,
+    val canvasTextHex: String = textHex
 )
 
 data class ThemePreset(
@@ -213,6 +214,7 @@ data class FormThemeConfig(
                 backgroundHex = backgroundColorHex,
                 surfaceHex = surfaceColorHex,
                 textHex = textColorHex,
+                canvasTextHex = ThemeContrastGuard.bestForegroundFor(backgroundColorHex),
                 borderHex = borderColorHex,
                 errorHex = errorColorHex,
                 successHex = successColorHex,

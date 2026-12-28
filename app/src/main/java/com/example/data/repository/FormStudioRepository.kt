@@ -15,6 +15,7 @@ import com.example.domain.model.FormSchema
 import com.example.domain.model.FormStatus
 import com.example.domain.model.ImportResult
 import com.example.domain.model.LayoutDirectionMode
+import com.example.domain.model.contentFingerprint
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.flow.Flow
@@ -32,6 +33,13 @@ class FormStudioRepository(
     private val parser: GoogleFormsParser,
     private val appsScriptClient: AppsScriptClient
 ) {
+    companion object {
+        internal fun canReuseCachedShortUrl(existing: FormProjectEntity?, newLongUrl: String): Boolean {
+            return !existing?.publishedShortUrl.isNullOrBlank() &&
+                !existing?.publishedLongUrl.isNullOrBlank() &&
+                existing?.publishedLongUrl == newLongUrl
+        }
+    }
     private val moshi: Moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())
         .build()
@@ -78,6 +86,7 @@ class FormStudioRepository(
             lastSubmissionAt = existing?.lastSubmissionAt,
             questionCount = updatedSchema.questions.size,
             schemaVersion = existing?.schemaVersion ?: updatedSchema.schemaVersion,
+            publishedSchemaHash = existing?.publishedSchemaHash,
             updatedAt = updatedSchema.updatedAt,
             createdAt = existing?.createdAt ?: updatedSchema.createdAt
         )
@@ -152,9 +161,8 @@ class FormStudioRepository(
             }
             is BackendResult.Ok -> {
                 val existing = projectDao.getProjectById(schema.formId)
-                val cachedShort = existing?.publishedShortUrl
-                val shortUrl = if (!cachedShort.isNullOrBlank()) {
-                    cachedShort
+                val shortUrl = if (canReuseCachedShortUrl(existing, publishRes.data.longUrl)) {
+                    existing?.publishedShortUrl
                 } else if (cfg.shortUrlEnabled) {
                     appsScriptClient.shortenWithIsGd(publishRes.data.longUrl).also { shortened ->
                         if (shortened == null) {
@@ -165,13 +173,16 @@ class FormStudioRepository(
                     null
                 }
 
+                val resolvedStatus = publishRes.data.status
+                    ?: if (existing?.status == FormStatus.PAUSED.name) FormStatus.PAUSED.name else FormStatus.PUBLISHED.name
+
                 val updated = FormProjectEntity(
                     formId = schema.formId,
                     title = schema.title,
                     description = schema.description,
                     schemaJson = json,
                     templateName = schema.theme.resolvedPresetId.name,
-                    status = FormStatus.PUBLISHED.name,
+                    status = resolvedStatus,
                     sourceUrl = schema.sourceUrl ?: existing?.sourceUrl,
                     publishedLongUrl = publishRes.data.longUrl,
                     publishedShortUrl = shortUrl,
@@ -181,6 +192,7 @@ class FormStudioRepository(
                     lastSubmissionAt = existing?.lastSubmissionAt,
                     questionCount = schema.questions.size,
                     schemaVersion = publishRes.data.schemaVersion,
+                    publishedSchemaHash = schema.contentFingerprint(),
                     updatedAt = System.currentTimeMillis(),
                     createdAt = existing?.createdAt ?: schema.createdAt
                 )
@@ -343,7 +355,13 @@ class FormStudioRepository(
         }
         val res = appsScriptClient.rollbackRevision(cfg.gasWebAppUrl, cfg.adminToken, project.formId, targetVersion)
         if (res is BackendResult.Ok) {
-            projectDao.upsertProject(project.copy(schemaVersion = res.data, updatedAt = System.currentTimeMillis()))
+            projectDao.upsertProject(
+                project.copy(
+                    schemaVersion = res.data,
+                    publishedSchemaHash = null,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
             logEvent(project.formId, "PUBLISH", "SUCCESS", "تم التراجع إلى الإصدار المنشور v${res.data}.")
         } else if (res is BackendResult.Err) {
             logEvent(project.formId, "PUBLISH", "ERROR", "[${res.code}] فشل التراجع: ${res.messageAr}")
